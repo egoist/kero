@@ -3,7 +3,8 @@ __kero_qh_install() {
   autoload -Uz add-zle-hook-widget
   typeset -g __kero_qh_open=0 __kero_qh_query= __kero_qh_last= __kero_qh_sel=0 __kero_qh_drawn=0
   typeset -g __kero_qh_zebra= __kero_qh_pick_style=standout
-  typeset -ga __kero_qh_matches
+  typeset -g __kero_qh_hits_of=
+  typeset -ga __kero_qh_matches __kero_qh_all __kero_qh_hits
   typeset -gA __kero_qh_was
   local key w
   for key in '^[[A' '^[OA' '^[[C' '^[OC' '^I'; do
@@ -44,13 +45,21 @@ __kero_qh_run() {
   local w=${__kero_qh_was[${(V)KEYS}]}
   [[ -n $w ]] && zle $w
 }
+# __kero_qh_filter finds the commands with the query in them, in the history
+# as the list opened (__kero_qh_all, newest first, once each). A query that
+# has the last one in it looks among the last one's commands alone, so that
+# typing on is quick with a long history.
 __kero_qh_filter() {
   emulate -L zsh -o extendedglob
-  local -a all=(${(u)history})
-  if [[ -n $__kero_qh_query ]]; then
-    all=(${(M)all:#(#i)*${(b)__kero_qh_query}*})
+  if [[ -n $__kero_qh_hits_of && ${(L)__kero_qh_query} == *${(b)${(L)__kero_qh_hits_of}}* ]]; then
+    __kero_qh_hits=(${(M)__kero_qh_hits:#(#i)*${(b)__kero_qh_query}*})
+  elif [[ -n $__kero_qh_query ]]; then
+    __kero_qh_hits=(${(M)__kero_qh_all:#(#i)*${(b)__kero_qh_query}*})
+  else
+    __kero_qh_hits=("${__kero_qh_all[@]}")
   fi
-  __kero_qh_matches=(${all[1,200]})
+  __kero_qh_hits_of=$__kero_qh_query
+  __kero_qh_matches=(${__kero_qh_hits[1,200]})
 }
 __kero_qh_pick() {
   __kero_qh_sel=$1
@@ -87,17 +96,20 @@ __kero_qh_colors() {
     typed=$match[1]$match[-1] answer=$match[2]
   fi
   [[ -n $typed ]] && zle -U -- "$typed"
-  if [[ $answer != *rgb:(#b)([[:xdigit:]](#c2,4))/([[:xdigit:]](#c2,4))/([[:xdigit:]](#c2,4))* ]]; then
-    __kero_qh_zebra= __kero_qh_pick_style=standout
-    return
-  fi
+  __kero_qh_shades "$answer" || __kero_qh_zebra= __kero_qh_pick_style=standout
+}
+# __kero_qh_shades takes the rows' shades from an answer to the background
+# query (OSC 11), and fails for anything else.
+__kero_qh_shades() {
+  emulate -L zsh -o extendedglob
+  [[ $1 == *rgb:(#b)([[:xdigit:]](#c2,4))/([[:xdigit:]](#c2,4))/([[:xdigit:]](#c2,4))* ]] || return 1
   local -i r=16#${match[1][1,2]} g=16#${match[2][1,2]} b=16#${match[3][1,2]}
   local -i dark=$(( r * 299 + g * 587 + b * 114 < 128000 ))
   __kero_qh_tone 4 $r $g $b $dark; __kero_qh_zebra=$REPLY
   __kero_qh_tone 14 $r $g $b $dark; __kero_qh_pick_style=$REPLY
 }
 __kero_qh_close() {
-  __kero_qh_open=0
+  __kero_qh_open=0 __kero_qh_all=() __kero_qh_hits=()
   zle -K main
 }
 __kero_qh_up() {
@@ -109,9 +121,10 @@ __kero_qh_up() {
     __kero_qh_run
     return
   fi
-  __kero_qh_query=$BUFFER
+  __kero_qh_query=$BUFFER __kero_qh_hits_of= __kero_qh_all=(${(u)history})
   __kero_qh_filter
   if (( ! $#__kero_qh_matches )); then
+    __kero_qh_all=() __kero_qh_hits=()
     __kero_qh_run
     return
   fi
@@ -134,6 +147,16 @@ __kero_qh_escape() {
     return
   fi
   seq=$k
+  if [[ $k == ']' ]]; then
+    # The background's answer (OSC 11), come after __kero_qh_colors gave
+    # up on it: its shades, not keys.
+    while read -t 0.1 -k k; do
+      seq+=$k
+      [[ $seq == *($'\a'|$'\e\\') ]] && break
+    done
+    __kero_qh_shades "$seq"
+    return
+  fi
   if [[ $k == '[' || $k == O ]]; then
     while read -t 0.02 -k k; do
       seq+=$k
