@@ -197,6 +197,19 @@ func (s *pane) start(command []string, env []string) error {
 		return err
 	}
 	s.mu.Lock()
+	// The pane may have closed, or another start may have installed its
+	// shell, while this one was being made: a shell started now would be
+	// one nobody can see, reach or end, so it is let go of instead.
+	if s.closed {
+		s.mu.Unlock()
+		proc.Close()
+		return fmt.Errorf("session %s is closed", s.info.ID)
+	}
+	if s.proc != nil {
+		s.mu.Unlock()
+		proc.Close()
+		return fmt.Errorf("session %s is running", s.info.ID)
+	}
 	s.proc = proc
 	s.shellPID = proc.PID()
 	s.info.PID = s.shellPID
@@ -773,6 +786,10 @@ func (s *pane) exited(proc *ptyProc) {
 // failed puts the exit it ended on back and says why.
 func (s *pane) restart() error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("session %s is closed", s.info.ID)
+	}
 	if s.proc != nil || s.term == nil {
 		s.mu.Unlock()
 		return fmt.Errorf("session %s is running", s.info.ID)
