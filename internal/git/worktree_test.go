@@ -105,6 +105,55 @@ func TestWorktree(t *testing.T) {
 	}
 }
 
+func TestWorktreeStateFromHEAD(t *testing.T) {
+	ctx := context.Background()
+	r := repo(t, map[string]string{"a.txt": "a\n"})
+	path := filepath.Join(r.Root, "linked")
+	if err := r.AddWorktree(ctx, path, "wip", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, path, "commit", "-q", "--allow-empty", "-m", "work")
+	st, err := wt.State(ctx, "wip", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Unpushed != 1 || st.Merged {
+		t.Fatalf("HEAD-base state = %+v, want one unpushed commit and not merged", st)
+	}
+	mainRepo, err := Open(ctx, r.Main())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainState, err := mainRepo.State(ctx, "wip", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mainState.Unpushed != 1 || mainState.Merged {
+		t.Fatalf("main-checkout HEAD-base state = %+v, want one unpushed commit and not merged", mainState)
+	}
+	gitIn(t, r.Root, "checkout", "-q", "-b", "same")
+	gitIn(t, r.Root, "merge", "-q", "--ff-only", "wip")
+	same, err := wt.State(ctx, "wip", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !same.Merged || same.Unpushed != 0 {
+		t.Fatalf("same-head state = %+v, want merged after main HEAD contains the work", same)
+	}
+	gitIn(t, r.Root, "merge", "-q", "--ff-only", "main")
+	merged, err := wt.State(ctx, "wip", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !merged.Merged || merged.Unpushed != 0 {
+		t.Fatalf("merged HEAD-base state = %+v, want merged with no unpushed commits", merged)
+	}
+}
+
 // The rules the user wrote in info/exclude are not taken away by what
 // kero adds to it: an exclude that is there but cannot be read is said,
 // not written from empty.
