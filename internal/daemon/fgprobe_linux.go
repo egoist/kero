@@ -12,9 +12,10 @@ import (
 
 // groupMember returns a live process of the group pg: the leader's pid
 // when it is alive, else any member's. A pipeline's leader going first
-// does not end the group. The group's existence is asked cheaply first
-// (kill -pg, 0), and /proc is scanned only when the leader is gone, to
-// find a member.
+// does not end the group, and a leader that ended but is not yet reaped
+// is a zombie, not what runs: the member that goes on is. The group's
+// existence is asked cheaply first (kill -pg, 0), and /proc is scanned
+// only when the leader is gone, to find a member.
 func groupMember(pg int) (int, bool) {
 	if pg <= 0 {
 		return 0, false
@@ -22,7 +23,7 @@ func groupMember(pg int) (int, bool) {
 	if err := syscall.Kill(-pg, 0); err != nil {
 		return 0, false
 	}
-	if procName(pg) != "" {
+	if procLive(pg) {
 		return pg, true
 	}
 	entries, err := os.ReadDir("/proc")
@@ -43,7 +44,7 @@ func groupMember(pg int) (int, bool) {
 			continue
 		}
 		f := strings.Fields(string(b[i+1:]))
-		if len(f) < 3 {
+		if len(f) < 3 || f[0] == "Z" {
 			continue
 		}
 		if g, err := strconv.Atoi(f[2]); err == nil && g == pg {
