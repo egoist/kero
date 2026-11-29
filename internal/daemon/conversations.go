@@ -33,6 +33,9 @@ type convStore struct {
 	mu    sync.Mutex
 	list  []proto.Conversation
 	dirty bool
+	// loadFailed tells that the file's conversations were never read:
+	// a save reads it again first, or the write would take them away.
+	loadFailed bool
 	// gen counts the changes to the list that show in the app's sidebar:
 	// a conversation added, forgotten, archived, ended or renamed, not
 	// one that runs on (State.Conversations).
@@ -55,22 +58,63 @@ func (d *Daemon) loadConversations() {
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			// No file is a daemon that remembered none; a file that
-			// cannot be read is one that is there and is lost.
+			// cannot be read is one that is there and is lost — and a
+			// save before it can be read again would write over it.
 			d.log.Printf("reading the conversations: %v", err)
+			d.convs.mu.Lock()
+			d.convs.loadFailed = true
+			d.convs.mu.Unlock()
 		}
 		return
 	}
 	var list []proto.Conversation
 	if err := json.Unmarshal(data, &list); err != nil {
 		d.log.Printf("the conversations of the last daemon could not be read: %v", err)
+		d.convs.mu.Lock()
+		d.convs.loadFailed = true
+		d.convs.mu.Unlock()
 		return
 	}
 	list = slices.DeleteFunc(list, func(c proto.Conversation) bool {
 		return resumeCommand(&proto.AgentSession{Agent: c.Agent, ID: c.ID}) == nil
 	})
 	d.convs.mu.Lock()
-	d.convs.list = list
+	// What was noted while the file could not be read is newer than
+	// what it holds: the file's conversations it does not have come
+	// back, and its own win where both have one.
+	d.convs.list = mergeConversations(list, d.convs.list)
+	d.convs.loadFailed = false
 	d.convs.mu.Unlock()
+}
+
+// mergeConversations keeps the file's conversations the in-memory list
+// does not have, the in-memory ones winning where both have one, the
+// last to run first.
+func mergeConversations(file, mem []proto.Conversation) []proto.Conversation {
+	if len(mem) == 0 {
+		return file
+	}
+	merged := slices.Clone(mem)
+	for _, fc := range file {
+		if !slices.ContainsFunc(merged, func(c proto.Conversation) bool {
+			return c.Agent == fc.Agent && c.ID == fc.ID
+		}) {
+			merged = append(merged, fc)
+		}
+	}
+	slices.SortFunc(merged, func(a, b proto.Conversation) int {
+		switch {
+		case a.Updated > b.Updated:
+			return -1
+		case a.Updated < b.Updated:
+			return 1
+		}
+		return 0
+	})
+	if len(merged) > maxConversations {
+		merged = merged[:maxConversations]
+	}
+	return merged
 }
 
 // saveConversations writes the conversations down, when they changed.
@@ -80,6 +124,15 @@ func (d *Daemon) saveConversations() {
 	if !cs.dirty {
 		cs.mu.Unlock()
 		return
+	}
+	if cs.loadFailed {
+		cs.mu.Unlock()
+		// The file was never read: read it now, so the write below
+		// does not take away what it holds. Still unreadable, the
+		// write is refused as an unreadable file is, and the
+		// conversations stay dirty for the next save.
+		d.loadConversations()
+		cs.mu.Lock()
 	}
 	cs.dirty = false
 	data, err := json.MarshalIndent(cs.list, "", "  ")

@@ -373,3 +373,44 @@ func TestUnreadableConversationsAreSaid(t *testing.T) {
 		t.Fatalf("the unreadable conversations were not said: %q", buf.String())
 	}
 }
+
+// A conversations file that could not be read at start is not written
+// over once it can be: what it holds is merged back before the save, or
+// it is gone for good.
+func TestSaveAfterAFailedLoadKeepsWhatTheFileHeld(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file with no read permission")
+	}
+	d := testDaemon(t)
+	old := proto.Conversation{Agent: "claude", ID: "old0001", Dir: "/src/app", Project: "pr", Title: "Old", Started: 1, Updated: 1}
+	data, err := json.Marshal([]proto.Conversation{old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.convPath(), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d.convPath(), 0); err != nil {
+		t.Fatal(err)
+	}
+	d.loadConversations()
+	if err := os.Chmod(d.convPath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.convs.note(proto.Conversation{Agent: "claude", ID: "new0002", Dir: "/src/app", Project: "pr", Title: "New"}, time.Now().UnixMilli())
+	d.saveConversations()
+	data, err = os.ReadFile(d.convPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []proto.Conversation
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(list, func(c proto.Conversation) bool { return c.ID == "old0001" }) {
+		t.Fatalf("the conversation the file held is gone: %+v", list)
+	}
+	if !slices.ContainsFunc(list, func(c proto.Conversation) bool { return c.ID == "new0002" }) {
+		t.Fatalf("the conversation noted since is gone: %+v", list)
+	}
+}
