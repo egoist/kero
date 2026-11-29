@@ -103,6 +103,29 @@ func TestWorktreeSession(t *testing.T) {
 	d.removeSession(other.ID)
 }
 
+func TestWorktreeStateFromMainHEAD(t *testing.T) {
+	d := testDaemon(t)
+	repo := gitRepo(t)
+	d.projects = []proto.Project{{ID: "pr", Name: "repo", Dir: repo}}
+	runGit(t, repo, "checkout", "--detach", "HEAD")
+	s, err := d.create(proto.CreateParams{Dir: repo, Worktree: "wip", Base: "HEAD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Worktree == nil || s.Worktree.Base != "HEAD" {
+		t.Fatalf("worktree = %+v", s.Worktree)
+	}
+	runGit(t, s.Worktree.Path, "commit", "-q", "--allow-empty", "-m", "work")
+	wc, err := d.checkWorktree(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wc.Unpushed != 1 || wc.Merged {
+		t.Fatalf("check = %+v, want one unpushed commit and not merged", wc)
+	}
+	d.removeSession(s.ID)
+}
+
 // A session whose pane never starts leaves no worktree behind: the
 // worktree it would have worked in goes with it, so that the next try at
 // the same branch works.
