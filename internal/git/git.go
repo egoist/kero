@@ -106,11 +106,19 @@ func Open(ctx context.Context, dir string) (Repo, error) {
 	if len(lines) != 3 {
 		return Repo{}, errors.New("git rev-parse: not a worktree")
 	}
-	// --git-common-dir is relative to dir, unless absolute.
+	// A relative answer is relative to the directory git really ran in,
+	// which behind a symlink is the target's physical path, not dir:
+	// joining onto dir would collapse ".." against the symlink's own
+	// components. Join onto the resolved dir instead, falling back to dir
+	// when it cannot be resolved.
+	real := dir
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		real = r
+	}
 	path := func(p string) string {
 		p = filepath.FromSlash(strings.TrimSpace(p))
 		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
+			p = filepath.Join(real, p)
 		}
 		return filepath.Clean(p)
 	}
