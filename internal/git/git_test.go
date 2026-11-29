@@ -490,3 +490,46 @@ func TestNoWorktree(t *testing.T) {
 		t.Error("no error was taken for no worktree")
 	}
 }
+
+// Open resolves the repository's common git directory when dir reaches a
+// worktree through a symbolic link: git's --git-common-dir is relative to its
+// physical working directory, not the symlinked path passed to Open, so
+// joining it onto dir collapses ".." against the wrong components.
+func TestOpenThroughSymlink(t *testing.T) {
+	ctx := context.Background()
+	r := repo(t, map[string]string{"sub/dir/a.txt": "a\n"})
+	linkDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{"subdir", filepath.Join(r.Root, "sub", "dir")},
+		{"root", r.Root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := filepath.Join(linkDir, tc.name)
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			got, err := Open(ctx, link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Root != r.Root || got.GitDir != r.GitDir || got.Common != r.Common {
+				t.Errorf("Open(%q) = %+v, want %+v", link, got, r)
+			}
+			if got.Main() != r.Root {
+				t.Errorf("Main() = %q, want %q", got.Main(), r.Root)
+			}
+			if !got.HasBranch("main") {
+				t.Errorf("HasBranch(main) = false, want true")
+			}
+			if def := got.DefaultBranch(); def != "main" {
+				t.Errorf("DefaultBranch() = %q, want %q", def, "main")
+			}
+		})
+	}
+}

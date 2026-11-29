@@ -97,8 +97,11 @@ type Repo struct {
 // Open returns the worktree that holds dir.
 func Open(ctx context.Context, dir string) (Repo, error) {
 	// The words of git's answer are read (NoWorktree), so git runs in the
-	// C locale, whatever the user's is.
-	out, err := run(ctx, dir, cLocale, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	// C locale, whatever the user's is. --path-format=absolute keeps
+	// --git-common-dir absolute too: otherwise git writes it relative to its
+	// physical working directory, which collapses ".." wrongly when joined
+	// onto a symlinked dir.
+	out, err := run(ctx, dir, cLocale, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
 		return Repo{}, err
 	}
@@ -106,7 +109,6 @@ func Open(ctx context.Context, dir string) (Repo, error) {
 	if len(lines) != 3 {
 		return Repo{}, errors.New("git rev-parse: not a worktree")
 	}
-	// --git-common-dir is relative to dir, unless absolute.
 	path := func(p string) string {
 		p = filepath.FromSlash(strings.TrimSpace(p))
 		if !filepath.IsAbs(p) {
