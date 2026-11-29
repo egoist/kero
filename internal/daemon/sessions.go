@@ -446,7 +446,17 @@ func (d *Daemon) removePane(id string) error {
 			s.zoomed = ""
 		}
 		if len(s.panes) == 0 {
+			if s.focus == id {
+				s.focus = ""
+			}
 			d.sessions = slices.DeleteFunc(d.sessions, func(o *session) bool { return o == s })
+			if len(s.lost) > 0 {
+				// Panes that did not come back this start are still the
+				// session's: keep them as an unrestored session so the next
+				// daemon can try them, rather than dropping them with the
+				// last live pane.
+				d.unrestored = append(d.unrestored, s.saved())
+			}
 		} else if s.focus == id {
 			s.focus = s.panes[0].info.ID
 		}

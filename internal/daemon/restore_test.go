@@ -204,6 +204,63 @@ func TestRestoreKeepsThePaneItDidNotStart(t *testing.T) {
 	}
 }
 
+// Removing the last live pane of a partially restored session must not
+// drop the panes that did not come back this start: they stay saved for
+// the next daemon, and the session is written once.
+func TestRestoreKeepsTheLostPaneWhenTheLastLivePaneCloses(t *testing.T) {
+	d := testDaemon(t)
+	file := filepath.Join(d.dir, "took-its-place")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := savedState{Version: 2, Projects: d.projects, Sessions: []savedSession{{
+		ID: "s1", Project: "pr", Name: "s1", Focus: "p1",
+		Panes: []savedPane{
+			{ID: "p1", Dir: d.dir, Cols: 80, Rows: 24},
+			{ID: "p2", Dir: file, Cols: 80, Rows: 24},
+		},
+	}}}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.statePath(), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.restore()
+	if d.findPane("p1") == nil {
+		t.Fatal("the working pane did not come back")
+	}
+	if d.findPane("p2") != nil {
+		t.Fatal("the pane whose directory is a file came back")
+	}
+	if err := d.removePane("p1"); err != nil {
+		t.Fatalf("removePane: %v", err)
+	}
+	d.saveState()
+	data, err = os.ReadFile(d.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st savedState
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Sessions) != 1 {
+		t.Fatalf("saved sessions = %d (%+v), want 1", len(st.Sessions), st.Sessions)
+	}
+	got := st.Sessions[0]
+	if got.ID != "s1" || got.Project != "pr" || got.Name != "s1" {
+		t.Errorf("saved session metadata = %+v, want s1/pr/s1", got)
+	}
+	if got.Focus != "" {
+		t.Errorf("saved focus = %q, want cleared after live pane closed", got.Focus)
+	}
+	if len(got.Panes) != 1 || got.Panes[0].ID != "p2" || got.Panes[0].Dir != file {
+		t.Fatalf("saved panes = %+v, want only p2 in %s", got.Panes, file)
+	}
+}
+
 // A regular file sits where the pane's directory was: the look answers,
 // and it says no folder. A shell in the home directory would run the
 // user's commands in the wrong place, so the pane is not restored, as

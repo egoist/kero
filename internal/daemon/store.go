@@ -88,21 +88,7 @@ func (d *Daemon) saveState() {
 	d.mu.Lock()
 	st := savedState{Version: 2, Projects: d.projects, Saved: time.Now().UnixMilli()}
 	for _, s := range d.sessions {
-		ss := savedSession{ID: s.id, Project: s.project, Name: s.name, AgentNamed: s.agentNamed, Created: s.created, Layout: s.layout, Focus: s.focus, Zoomed: s.zoomed, Worktree: s.worktree}
-		for _, p := range s.panes {
-			p.mu.Lock()
-			sp := savedPane{ID: p.info.ID, Dir: p.info.Dir, Command: p.info.Command, URL: p.info.URL,
-				Agent: p.info.AgentSession, Turn: p.info.Turn, Created: p.info.Created, Cols: p.info.Cols, Rows: p.info.Rows}
-			if p.info.Browser() {
-				sp.Title = p.info.Title
-			}
-			ss.Panes = append(ss.Panes, sp)
-			p.mu.Unlock()
-		}
-		// A pane that did not come back this start is still the
-		// session's: saved again so the next daemon can try it.
-		ss.Panes = append(ss.Panes, s.lost...)
-		st.Sessions = append(st.Sessions, ss)
+		st.Sessions = append(st.Sessions, s.saved())
 	}
 	st.Sessions = append(st.Sessions, d.unrestored...)
 	data, err := json.MarshalIndent(st, "", "  ")
@@ -117,6 +103,29 @@ func (d *Daemon) saveState() {
 		// them is said, not swallowed.
 		d.log.Printf("writing the state: %v", err)
 	}
+}
+
+// saved returns the session's on-disk form: its live panes and any
+// panes that did not come back this start. d.mu is held.
+func (s *session) saved() savedSession {
+	ss := savedSession{
+		ID: s.id, Project: s.project, Name: s.name, AgentNamed: s.agentNamed,
+		Created: s.created, Layout: s.layout, Focus: s.focus, Zoomed: s.zoomed, Worktree: s.worktree,
+	}
+	for _, p := range s.panes {
+		p.mu.Lock()
+		sp := savedPane{ID: p.info.ID, Dir: p.info.Dir, Command: p.info.Command, URL: p.info.URL,
+			Agent: p.info.AgentSession, Turn: p.info.Turn, Created: p.info.Created, Cols: p.info.Cols, Rows: p.info.Rows}
+		if p.info.Browser() {
+			sp.Title = p.info.Title
+		}
+		ss.Panes = append(ss.Panes, sp)
+		p.mu.Unlock()
+	}
+	// A pane that did not come back this start is still the
+	// session's: saved again so the next daemon can try it.
+	ss.Panes = append(ss.Panes, s.lost...)
+	return ss
 }
 
 // saveHistories writes the panes' histories that changed, or all.
