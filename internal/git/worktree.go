@@ -99,14 +99,18 @@ func (r Repo) State(ctx context.Context, branch, base string) (WorktreeState, er
 	}
 	if base == "HEAD" && branch != "" {
 		if main := r.Main(); main != "" {
-			if mainRepo, err := Open(ctx, main); err == nil {
-				if mst, err := mainRepo.Status(ctx); err == nil {
-					if mst.Branch != "" && mst.Branch != branch {
-						base = mst.Branch
-					} else if mst.Head != "" {
-						base = mst.Head
-					}
-				}
+			mainRepo, err := Open(ctx, main)
+			if err != nil {
+				return WorktreeState{}, err
+			}
+			mst, err := mainRepo.Status(ctx)
+			if err != nil {
+				return WorktreeState{}, err
+			}
+			if mst.Branch != "" && mst.Branch != branch {
+				base = mst.Branch
+			} else if mst.Head != "" {
+				base = mst.Head
 			}
 		}
 	}
