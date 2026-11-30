@@ -738,6 +738,7 @@
     }
   },
   "hostReconnect": "Reconnect",
+  "hostTurnOff": "Turn Off",
   "hostReconnectTo": "Reconnect to {host}",
   "@hostReconnectTo": {
     "placeholders": {
@@ -1094,6 +1095,8 @@
     }
   },
   "setHostNeedsAddress": "Type the host's address",
+  "setHostEnabled": "Connect to this host",
+  "setHostDisabled": "Turned off",
   "setHostRemoteControl": "Remote Control",
   "setHostRemoteControlDetail": "Let programs on {host} show sessions and run the app's actions (kero focus, kero do)",
   "@setHostRemoteControlDetail": {

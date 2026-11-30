@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,6 +41,86 @@ func withHost(t *testing.T, a *App, name string) *host {
 		}},
 	})
 	return h
+}
+
+func TestDisabledHostAtStartup(t *testing.T) {
+	a := testApp(t)
+	a.set.Hosts = []settings.Host{{Name: "build", Addr: "me@build", Disabled: true}}
+	a.syncHosts()
+	h := a.hostNamed("build")
+	if h == nil || h.conn != connDisabled || h.dialing || h.gen != 0 || !a.allLoaded() {
+		t.Fatalf("disabled host at startup: %+v", h)
+	}
+	if a.hostNeedsRow(h) || a.hostStatus(h) != locales.SetHostDisabled() {
+		t.Fatalf("disabled host status: row=%v status=%q", a.hostNeedsRow(h), a.hostStatus(h))
+	}
+}
+
+func TestDisabledHostDoesNotReconnect(t *testing.T) {
+	a := testApp(t)
+	h := withHost(t, a, "build")
+	h.convs = []proto.Conversation{{Agent: "claude", ID: "c1"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancelDial = cancel
+	h.dialing = true
+	oldGen := h.gen
+	a.set.Host("build").Disabled = true
+	a.syncHosts()
+	if ctx.Err() == nil {
+		t.Fatal("disabled host did not cancel its connection attempt")
+	}
+	a.connected(h, oldGen, nil, nil, nil)
+	if !h.cfg.Disabled || h.conn != connDisabled || h.loaded || a.session("rs-build") != nil || len(h.convs) != 0 {
+		t.Fatal("disabled host retained its local session state")
+	}
+	gen := h.gen
+	a.connectHost(h)
+	a.reconnect(h)
+	a.reconnectHost(h)
+	if h.gen != gen || h.dialing {
+		t.Fatal("disabled host started a connection")
+	}
+	if a.hostNeedsRow(h) {
+		t.Fatal("disabled host should not show an error row in the sidebar")
+	}
+	if a.hostStatus(h) != locales.SetHostDisabled() {
+		t.Fatalf("hostStatus = %q, want %q", a.hostStatus(h), locales.SetHostDisabled())
+	}
+	for _, it := range a.paletteItems() {
+		if strings.Contains(it.title, "build") {
+			t.Fatalf("disabled host appeared in palette: %+v", it)
+		}
+	}
+	// Turning the host back on clears its disabled state and connects again.
+	a.set.Host("build").Disabled = false
+	a.syncHosts()
+	if h.cfg.Disabled || h.conn != connConnecting || !h.dialing || h.gen == gen {
+		t.Fatalf("re-enabled host did not reconnect: %+v", h)
+	}
+	// Cancel the background dial spawned against the unreachable test host.
+	a.closeHost(h)
+}
+
+func TestToggleHostInSettings(t *testing.T) {
+	a := testApp(t)
+	build := withHost(t, a, "build")
+	a.ss.page = "hosts"
+	tt := ui.NewTester(a.settingsView, 820, 640)
+	tt.Frame()
+	r, ok := tt.Find(locales.SetHostEnabled())
+	if !ok {
+		t.Fatalf("no %q row in settings; texts %q", locales.SetHostEnabled(), tt.Texts())
+	}
+	tt.ClickAt(752, r.Y+r.H/2) // its switch, at the row's end
+	tt.Frame()
+	if !a.set.Host("build").Disabled {
+		t.Fatalf("host not disabled after toggle: %+v", a.set.Host("build"))
+	}
+	a.syncHosts()
+	tt.Frame()
+	if !tt.HasText(locales.SetHostDisabled()) || build.conn != connDisabled {
+		t.Fatalf("settings did not show turned-off state: conn=%v texts=%q", build.conn, tt.Texts())
+	}
 }
 
 // Each host's state replaces its own part of what the app shows, in the

@@ -132,6 +132,8 @@ type Settings struct {
 type Host struct {
 	Name string `json:"name"`
 	Addr string `json:"addr"`
+	// Disabled keeps the host configured without connecting to it.
+	Disabled bool `json:"disabled,omitempty"`
 	// RemoteControl lets the host's programs drive the app, as kero focus
 	// and kero do, which remote-control lets this machine's: off unless the
 	// user trusts the host with it.
@@ -635,7 +637,7 @@ func keroThemeName(bg string) string {
 }
 
 // ParseHost reads a host as the configuration's host key writes it:
-// name=address, then its options: remote-control, color=<one of
+// name=address, then its options: disabled, remote-control, color=<one of
 // HostColors>.
 func ParseHost(line string) (Host, error) {
 	name, rest, ok := strings.Cut(strings.TrimSpace(line), "=")
@@ -654,6 +656,8 @@ func ParseHost(line string) (Host, error) {
 	h := Host{Name: name, Addr: a.String()}
 	for _, o := range fields[1:] {
 		switch k, v, _ := strings.Cut(o, "="); {
+		case o == "disabled":
+			h.Disabled = true
 		case o == "remote-control":
 			h.RemoteControl = true
 		case k == "color" && slices.Contains(HostColors, v):
@@ -661,7 +665,7 @@ func ParseHost(line string) (Host, error) {
 		case k == "color":
 			return Host{}, fmt.Errorf("%s: no color %q (%s)", name, v, strings.Join(HostColors, ", "))
 		default:
-			return Host{}, fmt.Errorf("%s: no option %q (remote-control, color=…)", name, o)
+			return Host{}, fmt.Errorf("%s: no option %q (disabled, remote-control, color=…)", name, o)
 		}
 	}
 	return h, nil
