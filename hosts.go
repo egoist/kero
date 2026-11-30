@@ -291,10 +291,18 @@ func (a *App) closeHost(h *host) {
 // connect connects to this machine's kerod, starting it.
 func (a *App) connect() { a.connectHost(a.local()) }
 
+// newConnection notes that a host is connected again: the answers of the
+// connection before are of a kerod that is gone, and the host is asked for
+// its conversations anew.
+func (h *host) newConnection() {
+	h.gen++
+	h.convAsked = false
+}
+
 // connectHost connects to a host's kerod: through the remote connection
 // it has, else a new one.
 func (a *App) connectHost(h *host) {
-	h.gen++
+	h.newConnection()
 	gen := h.gen
 	if h.conn != connReady {
 		h.conn = connConnecting

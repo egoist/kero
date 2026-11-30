@@ -40,18 +40,23 @@ func (a *App) askConversations() {
 		}
 		h.convAsked = true
 		h.convAt = time.Now()
-		gen := h.convGen
+		gen, connection := h.convGen, h.gen
 		go func() {
 			var list []proto.Conversation
 			err := cl.Call("conversations", nil, &list)
-			a.update(func() { a.conversationsAnswered(h, list, gen, err) })
+			a.update(func() { a.conversationsAnswered(h, list, gen, connection, err) })
 		}()
 	}
 }
 
 // conversationsAnswered is what a host's answer to the conversations call
 // means: the list it knows, and whether it is asked again.
-func (a *App) conversationsAnswered(h *host, list []proto.Conversation, gen uint64, err error) {
+func (a *App) conversationsAnswered(h *host, list []proto.Conversation, gen uint64, connection int, err error) {
+	if h.gen != connection {
+		// The answer is of a connection that is gone: it tells nothing
+		// of the kerod that is there now.
+		return
+	}
 	h.convAsked = false
 	if err != nil {
 		if strings.Contains(err.Error(), "unknown method") {
