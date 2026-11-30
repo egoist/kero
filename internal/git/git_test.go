@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -488,6 +489,29 @@ func TestNoWorktree(t *testing.T) {
 	}
 	if NoWorktree(nil) {
 		t.Error("no error was taken for no worktree")
+	}
+}
+
+func TestOpenKeepsATrailingSpaceInTheRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows paths do not end in a space")
+	}
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "repo ")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "init", "-q")
+	write(t, filepath.Join(dir, "a.txt"), "a\n")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "first")
+
+	got, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Root != dir || got.Main() != dir {
+		t.Fatalf("Open = %+v, want root %q", got, dir)
 	}
 }
 
