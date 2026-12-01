@@ -267,6 +267,38 @@ func TestFSCreateRenameDelete(t *testing.T) {
 	}
 }
 
+// The home is not the user's to change: not the path as it is spelled,
+// and not another spelling of it, which on Windows is the same directory.
+func TestChangeableRefusesTheHome(t *testing.T) {
+	home := filepath.Clean(proto.Home())
+	if home == "" {
+		t.Skip("no home directory")
+	}
+	if _, err := changeable(home); err == nil {
+		t.Errorf("changeable(%q) allowed the home", home)
+	}
+	other := strings.ToUpper(home)
+	if other == home {
+		other = strings.ToLower(home)
+	}
+	if other == home {
+		t.Skip("the home path has no cased letters")
+	}
+	// The platform decides what is the same path: on Windows another case
+	// of the home is the home, on Unix it is another directory.
+	same, err := filepath.Rel(home, other)
+	if err != nil {
+		t.Skipf("the home and another case of it are not comparable: %v", err)
+	}
+	_, cerr := changeable(other)
+	if same == "." && cerr == nil {
+		t.Errorf("changeable(%q) allowed another case of the home %q", other, home)
+	}
+	if same != "." && cerr != nil {
+		t.Errorf("changeable(%q) refused a path that is not the home: %v", other, cerr)
+	}
+}
+
 // A stat that failed is not "no such file": a path the daemon could not
 // read — no permission, a parent that is a file — is said as the failure
 // it is, so the app names it instead of telling the user the path is not
