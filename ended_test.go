@@ -56,7 +56,8 @@ func TestOldConnectionConversationReplyIsIgnored(t *testing.T) {
 	h := a.local()
 	h.convs = []proto.Conversation{{Agent: "claude", ID: "new"}}
 	old := h.gen
-	h.newConnection() // the host connected again
+	h.gen++ // connectHost starts a new connection
+	h.newConnection()
 	a.conversationsAnswered(h, []proto.Conversation{{Agent: "claude", ID: "old"}}, 0, old, nil)
 	if len(h.convs) != 1 || h.convs[0].ID != "new" || h.convKnown {
 		t.Fatalf("the answer of the connection before was taken for the host's: %+v, known %v", h.convs, h.convKnown)
