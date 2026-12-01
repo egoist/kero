@@ -39,13 +39,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Restore guard before the fix
-        run: git checkout 2902446 -- internal/daemon/fs.go
       - name: Test home guard
         run: go test -p 2 ./internal/daemon -run '^TestChangeableRefusesTheHome$' -count=1 -timeout 5m
 
