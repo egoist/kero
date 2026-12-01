@@ -32,37 +32,73 @@ func markdownPNG(t *testing.T) []byte {
 }
 
 func TestMarkdownImagesOnDocumentHost(t *testing.T) {
-	data := markdownPNG(t)
-	var calls atomic.Int32
-	cl, stop := projectClient(t, func(method string, raw json.RawMessage) (any, error) {
-		if method != "fs.read" {
-			return nil, fmt.Errorf("unexpected %s", method)
-		}
-		var p proto.FSReadParams
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, err
-		}
-		if p.Path != "C:/remote/repo/images/a b.png" || p.Max != maxMarkdownImageBytes+1 {
-			return nil, fmt.Errorf("wrong read: %+v", p)
-		}
-		calls.Add(1)
-		return proto.FSRead{Data: data}, nil
-	})
-	defer stop()
-	m := newMarkdownImages("C:/remote/repo/docs/readme.md", cl, false)
-	src, err := m.load("../images/a%20b.png")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w, h := ui.ImageSize(src); w != 4 || h != 3 {
-		t.Fatalf("size %v x %v", w, h)
-	}
-	if calls.Load() != 1 {
-		t.Fatal("did not read from document host")
-	}
-	if _, err := m.load("https://example.invalid/private.png"); err == nil ||
-		!m.blocked.Load() || calls.Load() != 1 || m.failed.Load() {
-		t.Fatal("network image did not require consent")
+	for _, tc := range []struct{ os, base, file string }{
+		{"linux", "/repo/docs/readme.md", "/repo/images/a b.png"},
+		{"linux", `/repo/a\b/docs/readme.md`, `/repo/a\b/images/a b.png`},
+		{"windows", `C:\repo\docs\readme.md`, `C:\repo\images\a b.png`},
+		{"windows", "C:/repo/docs/readme.md", `C:\repo\images\a b.png`},
+		{"windows", `C:/repo\docs/readme.md`, `C:\repo\images\a b.png`},
+		{"windows", `\\server\share\docs\readme.md`, `\\server\share\images\a b.png`},
+		{"windows", "//server/share/docs/readme.md", `\\server\share\images\a b.png`},
+	} {
+		t.Run(tc.os+"/"+tc.base, func(t *testing.T) {
+			a := testApp(t)
+			h := withHost(t, a, "document")
+			h.info.OS = tc.os
+			data := markdownPNG(t)
+			var calls atomic.Int32
+			cl, stop := projectClient(t, func(method string, raw json.RawMessage) (any, error) {
+				if method != "fs.read" {
+					return nil, fmt.Errorf("unexpected %s", method)
+				}
+				var p proto.FSReadParams
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, err
+				}
+				if p.Path != tc.file || p.Max != maxMarkdownImageBytes+1 {
+					return nil, fmt.Errorf("wrong read: %+v", p)
+				}
+				calls.Add(1)
+				return proto.FSRead{Data: data}, nil
+			})
+			defer stop()
+			h.cl = cl
+			fv := &fileView{pane: "rpa-document", path: tc.base}
+			showFileText(fv, "# Images\n")
+			m := fv.previewer().(*markdownPreview)
+			tt := ui.NewTester(func(c *ui.Context) {
+				ui.Column(c).Fill().Children(func() {
+					m.view(c, paletteFor(c), a, fv)
+				})
+			}, 480, 720)
+			tt.Frame()
+			loader := m.images
+			// Workers must use the host rules captured when the loader
+			// was built, even if connection metadata changes meanwhile.
+			h.info.OS = "windows"
+			if tc.os == "windows" {
+				h.info.OS = "linux"
+			}
+			src, err := m.options.LoadImage("../images/a%20b.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w, h := ui.ImageSize(src); w != 4 || h != 3 {
+				t.Fatalf("size %v x %v", w, h)
+			}
+			if calls.Load() != 1 {
+				t.Fatal("did not read from document host")
+			}
+			_, err = m.options.LoadImage("https://example.invalid/private.png")
+			if err == nil || !m.images.blocked.Load() || calls.Load() != 1 ||
+				m.images.failed.Load() {
+				t.Fatal("network image did not require consent")
+			}
+			tt.Frame()
+			if m.images == loader || m.images.windows == loader.windows {
+				t.Fatal("host path rules changed without replacing the image loader")
+			}
+		})
 	}
 }
 

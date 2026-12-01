@@ -52,9 +52,9 @@ func (a *App) previewButtons(c *ui.Context, pal *palette, fv *fileView) {
 	})
 }
 
-// previewPath resolves a URL path on the document's host, not the GUI's
-// machine. Host paths use slashes even when that host runs Windows.
-func previewPath(base, dest string) (file, anchor string, err error) {
+// previewPath resolves a URL path using the document host's path rules,
+// not the GUI's. Markdown URLs use slashes; Windows host paths may not.
+func previewPath(base, dest string, windows bool) (file, anchor string, err error) {
 	u, err := url.Parse(dest)
 	if err != nil || u == nil {
 		return "", "", fmt.Errorf("invalid document link")
@@ -75,12 +75,43 @@ func previewPath(base, dest string) (file, anchor string, err error) {
 	if path.IsAbs(u.Path) {
 		return "", "", fmt.Errorf("absolute document paths are not supported")
 	}
-	file = path.Join(path.Dir(base), u.Path)
-	// Retain a Windows host's UNC root.
-	if strings.HasPrefix(base, "//") {
-		file = "/" + file
+	if !windows {
+		file = path.Join(path.Dir(base), u.Path)
+		if strings.HasPrefix(base, "//") {
+			file = "/" + file
+		}
+		return file, u.Fragment, nil
 	}
-	return file, u.Fragment, nil
+
+	// Keep the drive or UNC share outside path.Join so .. stops at that
+	// root. filepath would use the GUI machine's rules on remote paths.
+	original := base
+	base = strings.ReplaceAll(base, `\`, "/")
+	volume := ""
+	switch {
+	case len(base) >= 3 && base[1:3] == ":/" &&
+		(base[0] >= 'A' && base[0] <= 'Z' || base[0] >= 'a' && base[0] <= 'z'):
+		volume, base = base[:2], base[2:]
+	case strings.HasPrefix(base, "//"):
+		parts := strings.SplitN(base[2:], "/", 3)
+		if len(parts) < 2 || parts[0] == "" || parts[0] == "." || parts[0] == ".." ||
+			parts[0] == "?" || parts[1] == "" || parts[1] == "." || parts[1] == ".." {
+			return "", "", fmt.Errorf("invalid Windows document path")
+		}
+		volume, base = "//"+parts[0]+"/"+parts[1], "/"
+		if len(parts) == 3 {
+			base += parts[2]
+		}
+	default:
+		return "", "", fmt.Errorf("invalid Windows document path")
+	}
+	file = path.Join(path.Dir(base), u.Path)
+	if file == path.Clean(base) {
+		// Preserve file identity for same-document anchors even when the
+		// original host path used slashes or mixed separators.
+		return original, u.Fragment, nil
+	}
+	return strings.ReplaceAll(volume+file, "/", `\`), u.Fragment, nil
 }
 
 func (a *App) previewLink(fv *fileView, dest string, services ui.Services) {
@@ -88,7 +119,7 @@ func (a *App) previewLink(fv *fileView, dest string, services ui.Services) {
 		services.OpenURL(dest)
 		return
 	}
-	file, anchor, err := previewPath(fv.path, dest)
+	file, anchor, err := previewPath(fv.path, dest, a.hostOf(fv.pane).windows())
 	if err != nil {
 		a.toast(locales.ViewerLinkUnsupported())
 		return

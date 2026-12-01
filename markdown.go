@@ -36,10 +36,11 @@ func (m *markdownPreview) text(b *editor.Buffer) string {
 }
 
 func (m *markdownPreview) view(c *ui.Context, pal *palette, a *App, fv *fileView) {
-	cl := a.hostOf(fv.pane).cl
+	h := a.hostOf(fv.pane)
+	cl, windows := h.cl, h.windows()
 	if m.options == nil || m.images == nil || m.images.base != fv.path ||
-		m.images.client != cl || m.images.network != m.network {
-		m.images = newMarkdownImages(fv.path, cl, m.network)
+		m.images.client != cl || m.images.windows != windows || m.images.network != m.network {
+		m.images = newMarkdownImages(fv.path, cl, windows, m.network)
 		m.options = &markdown.Options{LoadImage: m.images.load}
 	}
 	m.options.Theme = &markdown.Theme{

@@ -417,12 +417,12 @@ func TestMarkdownPreviewLarge(t *testing.T) {
 func TestFilePreviewPaths(t *testing.T) {
 	for _, tc := range []struct{ base, dest, file, anchor string }{
 		{"/repo/docs/readme.md", "../images/a%20b.png", "/repo/images/a b.png", ""},
-		{"C:/repo/docs/readme.md", "./other.md#%E6%A0%87%E9%A2%98", "C:/repo/docs/other.md", "标题"},
 		{"/repo/readme.md", "#section", "/repo/readme.md", "section"},
 		{"//server/share/docs/readme.md", "../image.png", "//server/share/image.png", ""},
 		{"/repo/readme.md", "other.md?view=1#section", "/repo/other.md", "section"},
+		{`/repo/a\b/docs/readme.md`, "../other.md", `/repo/a\b/other.md`, ""},
 	} {
-		file, anchor, err := previewPath(tc.base, tc.dest)
+		file, anchor, err := previewPath(tc.base, tc.dest, false)
 		if err != nil || file != tc.file || anchor != tc.anchor {
 			t.Fatalf("%q: %q %q %v", tc.dest, file, anchor, err)
 		}
@@ -430,9 +430,60 @@ func TestFilePreviewPaths(t *testing.T) {
 	for _, dest := range []string{
 		"//evil/x", "/etc/passwd", "javascript:alert(1)", "file:///tmp/x",
 		"data:image/png;base64,AA", "C:/x", "a%00.png", "..%5Cx", "http://x/a", "%zz",
+		`..\image.png`, `\image.png`, `\\server\share\image.png`,
+		"%2f%2fserver/share/image.png", "image.png%3astream", "%43%3a/x", "#a%00",
 	} {
-		if _, _, err := previewPath("/repo/a.md", dest); err == nil {
-			t.Errorf("accepted %q", dest)
+		for _, windows := range []bool{false, true} {
+			base := "/repo/a.md"
+			if windows {
+				base = `C:\repo\a.md`
+			}
+			if _, _, err := previewPath(base, dest, windows); err == nil {
+				t.Errorf("accepted %q (windows=%v)", dest, windows)
+			}
+		}
+	}
+}
+
+func TestFilePreviewWindowsPaths(t *testing.T) {
+	for _, tc := range []struct{ base, dest, file, anchor string }{
+		{`C:\repo\docs\readme.md`, "other.md", `C:\repo\docs\other.md`, ""},
+		{`C:\repo\docs\readme.md`, "../images/a%20b.png", `C:\repo\images\a b.png`, ""},
+		{"C:/repo/docs/readme.md", "./other.md#%E6%A0%87%E9%A2%98",
+			`C:\repo\docs\other.md`, "标题"},
+		{`C:/repo\docs/readme.md`, "other.md", `C:\repo\docs\other.md`, ""},
+		{`C:\repo\docs/readme.md`, "other.md", `C:\repo\docs\other.md`, ""},
+		{`C:\readme.md`, "../../other.md", `C:\other.md`, ""},
+		{"C:/readme.md", "../../../other.md", `C:\other.md`, ""},
+		{`C:\repo\docs\readme.md`, "#section", `C:\repo\docs\readme.md`, "section"},
+		{`C:\repo\docs\readme.md`, "./readme.md#section",
+			`C:\repo\docs\readme.md`, "section"},
+		{`C:/repo\docs/readme.md`, "../docs/readme.md#section",
+			`C:/repo\docs/readme.md`, "section"},
+		{`\\server\share\docs\readme.md`, "other.md", `\\server\share\docs\other.md`, ""},
+		{"//server/share/docs/readme.md", "../image.png", `\\server\share\image.png`, ""},
+		{`\\server/share\docs/readme.md`, "other.md", `\\server\share\docs\other.md`, ""},
+		{`\\server\share\readme.md`, "../../../image.png", `\\server\share\image.png`, ""},
+		{`\\server\share\docs\readme.md`, "../a%20b.md#target",
+			`\\server\share\a b.md`, "target"},
+		{`\\server/share\docs/readme.md`, "./readme.md#section",
+			`\\server/share\docs/readme.md`, "section"},
+	} {
+		t.Run(tc.base+"/"+tc.dest, func(t *testing.T) {
+			file, anchor, err := previewPath(tc.base, tc.dest, true)
+			if err != nil || file != tc.file || anchor != tc.anchor {
+				t.Fatalf("got %q #%s (%v), want %q #%s",
+					file, anchor, err, tc.file, tc.anchor)
+			}
+		})
+	}
+	for _, base := range []string{
+		`C:docs\readme.md`, `\docs\readme.md`, "readme.md",
+		"//server", "//server/", "///share/readme.md", "//server/../readme.md",
+		`\\?\C:\docs\readme.md`, `\\.\pipe\readme.md`,
+	} {
+		if _, _, err := previewPath(base, "other.md", true); err == nil {
+			t.Errorf("accepted a Windows base without a supported absolute root: %q", base)
 		}
 	}
 }
@@ -495,6 +546,71 @@ func TestFilePreviewLinkNavigation(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Preview"); ok {
 		t.Fatal("plain-text target shows preview controls")
+	}
+}
+
+func TestFilePreviewWindowsNavigation(t *testing.T) {
+	for _, tc := range []struct{ base, target string }{
+		{`C:\repo\docs\readme.md`, `C:\repo\guide.md`},
+		{"C:/repo/docs/readme.md", `C:\repo\guide.md`},
+		{`C:/repo\docs/readme.md`, `C:\repo\guide.md`},
+		{`\\server\share\docs\readme.md`, `\\server\share\guide.md`},
+		{`//server/share\docs/readme.md`, `\\server\share\guide.md`},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			a := testApp(t)
+			h := withHost(t, a, "windows")
+			h.info.OS, h.info.Home = "windows", `C:\Users\me`
+			s := a.session("rs-windows")
+			a.selected = s.ID
+			fv := &fileView{
+				pane: "rpa-windows", path: tc.base, rel: "docs/readme.md",
+				preview: true,
+			}
+			showFileText(fv, "# Start\n\n[Same](./readme.md#here)\n\n"+
+				"[Next](../guide.md#target)\n\n## Here\n")
+			a.openView(s, sideFiles, fv)
+			tt := ui.NewTester(a.view, 1280, 720)
+			tt.Advance(time.Second)
+			tt.Frame()
+			click := func(label string) {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing link %q", label)
+				}
+				// A link's selectable paragraph can be wider than its text.
+				tt.ClickAt(r.X+4, r.Y+r.H/2)
+				tt.Frame()
+				tt.Frame()
+			}
+			buffer := fv.st.Buffer
+			buffer.Edit(editor.Edit{Start: 0, End: 0, Text: "Unsaved\n\n"})
+			tt.Frame()
+			click("Same")
+			if a.viewOf(s).file != fv || a.confirm != nil || fv.anchor != "here" ||
+				fv.st.Buffer != buffer || !buffer.Modified() {
+				t.Fatal("same-document link lost identity or asked to save")
+			}
+			click("Next")
+			if a.confirm == nil || a.viewOf(s).file != fv {
+				t.Fatal("Windows navigation bypassed unsaved confirmation")
+			}
+			if err := tt.Click("Cancel"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if a.viewOf(s).file != fv || !buffer.Modified() {
+				t.Fatal("cancel lost Windows document edits")
+			}
+			buffer.MarkSaved()
+			click("Next")
+			next := a.viewOf(s).file
+			if next == fv || next.path != tc.target || next.rel != "guide.md" ||
+				next.pane != fv.pane || next.anchor != "target" || !next.preview {
+				t.Fatalf("wrong Windows target: %+v", next)
+			}
+		})
 	}
 }
 

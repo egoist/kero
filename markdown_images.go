@@ -35,6 +35,7 @@ const (
 type markdownImages struct {
 	base    string
 	client  *client.Client
+	windows bool
 	network bool
 	blocked atomic.Bool
 	failed  atomic.Bool
@@ -45,8 +46,11 @@ type markdownImages struct {
 	linked  sync.Map // URL -> *markdownLinkedImage
 }
 
-func newMarkdownImages(base string, cl *client.Client, network bool) *markdownImages {
-	return &markdownImages{base: base, client: cl, network: network, slots: make(chan struct{}, 4)}
+func newMarkdownImages(base string, cl *client.Client, windows, network bool) *markdownImages {
+	return &markdownImages{
+		base: base, client: cl, windows: windows, network: network,
+		slots: make(chan struct{}, 4),
+	}
 }
 
 func (m *markdownImages) load(dest string) (src ui.ImageSource, err error) {
@@ -79,7 +83,7 @@ func (m *markdownImages) load(dest string) (src ui.ImageSource, err error) {
 		data, err = fetchMarkdownImage(markdownImageHTTPClient, dest)
 	} else {
 		var file string
-		file, _, err = previewPath(m.base, dest)
+		file, _, err = previewPath(m.base, dest, m.windows)
 		if err == nil {
 			if m.client == nil {
 				return nil, fmt.Errorf("file host is disconnected")
