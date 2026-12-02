@@ -231,7 +231,6 @@ func (a *App) sessionItems(query string) []paletteItem {
 	var items []paletteItem
 	names := a.projectNames()
 	for _, g := range a.groups() {
-		group := g.key()
 		for _, s := range g.sessions {
 			id := s.ID
 			detail := names[s.Project]
@@ -243,7 +242,7 @@ func (a *App) sessionItems(query string) []paletteItem {
 				detail = h.name + " · " + detail
 			}
 			it := paletteItem{session: s, title: s.DisplayName(a.set.SessionName), detail: detail + " · " + h.shortDir(s.WorkDir()),
-				run: func() { a.showInSidebar(group, "", func() { a.selectSession(id) }) }}
+				run: func() { a.showInSidebar(id, false, func() { a.selectSession(id) }) }}
 			if len(s.Panes) > 1 {
 				// Its process and folder are a pane's, listed itself.
 				it.own = it.title + " " + names[s.Project]
@@ -253,7 +252,7 @@ func (a *App) sessionItems(query string) []paletteItem {
 			}
 			items = append(items, it)
 			if len(s.Panes) > 1 && (query != "" || a.pal.expanded[id]) {
-				items = append(items, a.paneItems(s, h, group)...)
+				items = append(items, a.paneItems(s, h)...)
 			}
 		}
 	}
@@ -269,13 +268,19 @@ func (a *App) projectNames() map[string]string {
 	return names
 }
 
-// showInSidebar goes where goTo does, with the sidebar's group of that
-// key open and, with sid, that session's panes shown under it. The prefs
-// are saved once: by goTo, as a new session is selected, or else here.
-func (a *App) showInSidebar(group, sid string, goTo func()) {
-	changed := a.prefs.Collapsed[group]
-	delete(a.prefs.Collapsed, group)
-	if sid != "" && a.setSessionPanes(sid, true) {
+// showInSidebar goes where goTo does, with the sidebar's group of session
+// sid open and, with panes, its panes shown under it. The group is the one
+// the session is in now, not when the palette listed it, as it may have
+// moved to another project since. The prefs are saved once: by goTo, as a
+// new session is selected, or else here.
+func (a *App) showInSidebar(sid string, panes bool, goTo func()) {
+	changed := false
+	if s := a.session(sid); s != nil {
+		group := a.groupKey(s)
+		changed = a.prefs.Collapsed[group]
+		delete(a.prefs.Collapsed, group)
+	}
+	if panes && a.setSessionPanes(sid, true) {
 		changed = true
 	}
 	selected := a.selected
@@ -287,8 +292,8 @@ func (a *App) showInSidebar(group, sid string, goTo func()) {
 
 // paneItems are the palette's items for the panes of a session, in the
 // sidebar's order. Each is found by its own name, program, folder and
-// address, not its session's. group is the sidebar's group of the session.
-func (a *App) paneItems(s *proto.Session, h *host, group string) []paletteItem {
+// address, not its session's.
+func (a *App) paneItems(s *proto.Session, h *host) []paletteItem {
 	name := s.DisplayName(a.set.SessionName)
 	var items []paletteItem
 	for i := range s.Panes {
@@ -310,7 +315,7 @@ func (a *App) paneItems(s *proto.Session, h *host, group string) []paletteItem {
 			words += " " + dir + " " + proto.DirName(dir)
 		}
 		items = append(items, paletteItem{session: s, pane: p, title: p.PaneName(), detail: detail, words: words,
-			run: func() { a.showInSidebar(group, sid, func() { a.goToPane(sid, pid) }) }})
+			run: func() { a.showInSidebar(sid, true, func() { a.goToPane(sid, pid) }) }})
 	}
 	return items
 }

@@ -471,6 +471,39 @@ func TestPaletteShowsPaneInSidebar(t *testing.T) {
 	}
 }
 
+// A session that moves to another project between Return and the frame
+// that acts on it is shown in the group it is in then, not the one it was
+// listed in: that group is opened, for its session and for its pane.
+func TestPaletteShowsMovedSessionsGroup(t *testing.T) {
+	for _, query := range []string{"", "zsh"} {
+		a := testApp(t)
+		a.st.Projects = append(a.st.Projects, proto.Project{ID: "p2", Name: "other", Dir: "/tmp/other"})
+		a.prefs.Collapsed["p2"] = true
+		a.openPalette()
+		a.pal.query = query
+		paletteNavKeys(a, ui.KeyEnter)
+		chosen := a.pal.picked
+		if chosen == nil {
+			t.Fatalf("%q: Return chose nothing", query)
+		}
+		it := a.paletteResults(query)[a.pal.index]
+		if pane := query != ""; (it.pane != nil) != pane || pane && it.pane.ID != "b" {
+			t.Fatalf("%q: Return chose %q, want the session, or pane b when typed", query, it.title)
+		}
+		a.session("s1").Project = "p2" // a move from kerod or another client
+		chosen()
+		if a.prefs.Collapsed["p2"] {
+			t.Errorf("%q: the session's new group p2 stayed collapsed", query)
+		}
+		if a.selected != "s1" {
+			t.Errorf("%q: selected %q, want s1", query, a.selected)
+		}
+		if query != "" && (a.focusOf(a.session("s1")) != "b" || !a.prefs.Expanded["s1"]) {
+			t.Errorf("%q: in pane %q, expanded %v, want pane b shown", query, a.focusOf(a.session("s1")), a.prefs.Expanded)
+		}
+	}
+}
+
 // A pane is found by its command, as a server it runs.
 func TestPaletteFindsPaneByCommand(t *testing.T) {
 	a := testApp(t)
@@ -557,7 +590,7 @@ func TestPaletteSelectionFollowsRow(t *testing.T) {
 func TestPaletteKeepsUnseenSessionsPanes(t *testing.T) {
 	a := testApp(t)
 	a.prefs.Expanded = map[string]bool{"gone": true}
-	a.showInSidebar("", "s1", func() {})
+	a.showInSidebar("s1", true, func() {})
 	if !a.prefs.Expanded["gone"] || !a.prefs.Expanded["s1"] {
 		t.Errorf("palette left expanded %v, want gone and s1", a.prefs.Expanded)
 	}
