@@ -77,9 +77,13 @@ type pane struct {
 	awaiting bool
 	// ended tells that the command ended, but its shell did not tell its
 	// status: the marker said it ended, and not how.
-	ended   bool
-	closed  bool
-	changed chan struct{} // closed and replaced on every status change
+	ended  bool
+	closed bool
+	// removing is set when a normal exit has claimed the pane for removal.
+	// It closes the window where a restart could install a new shell before
+	// the old exit removes the pane.
+	removing bool
+	changed  chan struct{} // closed and replaced on every status change
 	// framing tells that frames for the clients are due, after output.
 	framing bool
 }
@@ -768,6 +772,7 @@ func (s *pane) exited(proc *ptyProc) {
 	s.info.ExitCode = code
 	s.info.Process, s.info.Agent, s.info.Runtime, s.info.PID = "", "", "", 0
 	if code == 0 {
+		s.removing = true
 		s.mu.Unlock()
 		s.d.removePane(s.info.ID)
 		return
@@ -791,7 +796,7 @@ func (s *pane) restart() error {
 	s.restartMu.Lock()
 	defer s.restartMu.Unlock()
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.removing {
 		s.mu.Unlock()
 		return fmt.Errorf("session %s is closed", s.info.ID)
 	}
