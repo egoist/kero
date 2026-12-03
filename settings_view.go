@@ -1245,16 +1245,39 @@ func (a *App) shellPage(c *ui.Context, pal *palette) {
 		})
 	})
 	settingsGroup(c, pal, locales.SetEnvironment(), locales.SetEnvironmentDetail(), func() {
-		for i, kv := range s.Env {
-			k, v, _ := strings.Cut(kv, "=")
-			ui.Row(c.Key("env"+strconv.Itoa(i))).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, k).Font("monospace").FontSize(12.5).FontWeight(600).TextColor(pal.text)
-				ui.Text(c, v).Font("monospace").FontSize(12.5).TextColor(pal.textMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
-				idx := i
-				iconButton(c, "rm", closeIcon, locales.CommonRemove(), pal, func() {
-					a.set.Env = slices.Delete(slices.Clone(a.set.Env), idx, idx+1)
+		for _, enabled := range []bool{true, false} {
+			entries := s.Env
+			if !enabled {
+				entries = s.DisabledEnv
+			}
+			for i, kv := range entries {
+				k, v, _ := strings.Cut(kv, "=")
+				keyColor := pal.text
+				if !enabled {
+					keyColor = pal.textMuted
+				}
+				ui.Row(c.Key("env"+strconv.FormatBool(enabled)+strconv.Itoa(i))).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, k).Font("monospace").FontSize(12.5).FontWeight(600).TextColor(keyColor)
+					ui.Text(c, v).Font("monospace").FontSize(12.5).TextColor(pal.textMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
+					on := enabled
+					toggle(c.Key("enabled"), &on, pal).Label(locales.SetEnvironment() + ": " + k).OnChange(func() {
+						if enabled {
+							a.set.Env = slices.Delete(slices.Clone(a.set.Env), i, i+1)
+							a.set.DisabledEnv = append(slices.Clone(a.set.DisabledEnv), kv)
+						} else {
+							a.set.DisabledEnv = slices.Delete(slices.Clone(a.set.DisabledEnv), i, i+1)
+							a.set.Env = append(slices.Clone(a.set.Env), kv)
+						}
+					})
+					iconButton(c, "rm", closeIcon, locales.CommonRemove(), pal, func() {
+						if enabled {
+							a.set.Env = slices.Delete(slices.Clone(a.set.Env), i, i+1)
+						} else {
+							a.set.DisabledEnv = slices.Delete(slices.Clone(a.set.DisabledEnv), i, i+1)
+						}
+					})
 				})
-			})
+			}
 		}
 		ui.Row(c).Padding(8, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 			addEnv := func() {

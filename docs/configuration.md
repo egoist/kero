@@ -98,6 +98,7 @@ values close together can look the same or differ by a pixel.
 | ------------------ | ------- | -------------------------------------------------------------- |
 | `command`          |         | The shell of new panes; empty for your login shell             |
 | `env`              |         | Added to every pane's environment as `NAME=value`; repeat it   |
+| `env-disabled`     |         | Retained `NAME=value` entries that are not added to panes; repeat it |
 | `scrollback-limit` | `4`     | The output each pane keeps, in megabytes; `0` for none         |
 | `image-storage-limit` | `64` | The most the images a pane's programs show take, in megabytes; `0` for no limit |
 

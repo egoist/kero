@@ -76,9 +76,10 @@ type Settings struct {
 	ScrollDiscrete  float32 `json:"scrollDiscrete"`
 
 	// Shell
-	Shell      string   `json:"shell"` // "" the account's login shell
-	Env        []string `json:"env"`   // "KEY=value", added to every pane's
-	Scrollback int      `json:"scrollback"`
+	Shell       string   `json:"shell"`       // "" the account's login shell
+	Env         []string `json:"env"`         // "KEY=value", added to every pane's
+	DisabledEnv []string `json:"disabledEnv"` // retained without adding to panes
+	Scrollback  int      `json:"scrollback"`
 	// ImageLimit is the most bytes the images a pane's programs show take,
 	// in megabytes; 0 for no limit.
 	ImageLimit int `json:"imageLimit"`
@@ -500,6 +501,7 @@ func (s Settings) ImageLimitBytes() int64 {
 
 func clone(s Settings) Settings {
 	s.Env = append([]string(nil), s.Env...)
+	s.DisabledEnv = slices.Clone(s.DisabledEnv)
 	s.FontFeatures = slices.Clone(s.FontFeatures)
 	s.AdLists = slices.Clone(s.AdLists)
 	s.Hosts = slices.Clone(s.Hosts)
