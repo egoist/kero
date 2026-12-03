@@ -154,6 +154,29 @@ func TestWorktreeStateFromHEAD(t *testing.T) {
 	}
 }
 
+func TestWorktreeStateFromHEADSaysAnUnreadableMainCheckout(t *testing.T) {
+	ctx := context.Background()
+	r := repo(t, map[string]string{"a.txt": "a\n"})
+	path := filepath.Join(r.Root, "linked")
+	if err := r.AddWorktree(ctx, path, "wip", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, path, "commit", "-q", "--allow-empty", "-m", "work")
+	// The linked checkout has its own index, so it still answers when the
+	// main checkout's index cannot be read. Falling back to the linked HEAD
+	// would then call the new commit merged with itself.
+	if err := os.WriteFile(filepath.Join(r.GitDir, "index"), []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.State(ctx, "wip", "HEAD"); err == nil {
+		t.Fatal("an unreadable main checkout read as a merged HEAD base")
+	}
+}
+
 // The rules the user wrote in info/exclude are not taken away by what
 // kero adds to it: an exclude that is there but cannot be read is said,
 // not written from empty.
