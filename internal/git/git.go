@@ -116,7 +116,9 @@ func Open(ctx context.Context, dir string) (Repo, error) {
 		real = r
 	}
 	path := func(p string) string {
-		p = filepath.FromSlash(strings.TrimSpace(p))
+		p = filepath.FromSlash(strings.TrimSuffix(p, "\r\n"))
+		p = filepath.FromSlash(strings.TrimSuffix(p, "\n"))
+		p = filepath.FromSlash(strings.TrimSuffix(p, "\r"))
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(real, p)
 		}
