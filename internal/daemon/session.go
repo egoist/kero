@@ -38,6 +38,9 @@ type pane struct {
 	// (OnTitle, OnNotify) run within Feed, with mu held.
 	mu   sync.Mutex
 	info proto.Pane
+	// restartMu keeps a failed restart from restoring state over another
+	// restart's new shell. It does not hold up a pane's close.
+	restartMu sync.Mutex
 	// cellW and cellH are the size of a cell in pixels on the client
 	// that last resized the pane, 0 until one did.
 	cellW, cellH int
@@ -785,6 +788,8 @@ func (s *pane) exited(proc *ptyProc) {
 // bytes would land after the banner otherwise — and a restart that
 // failed puts the exit it ended on back and says why.
 func (s *pane) restart() error {
+	s.restartMu.Lock()
+	defer s.restartMu.Unlock()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
