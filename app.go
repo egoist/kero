@@ -93,6 +93,7 @@ type App struct {
 	tray    *mygo.Tray // the icon in the menu bar or notification area, while it shows
 	awake   awakeHold  // keeps the computer from sleeping, as Keep computer awake asks
 	lid     lidHold    // and a Mac with its lid closed on battery, as Stay awake with the lid closed asks
+	lidGen  uint64     // incremented on each lid helper install and turn-off, so a late install callback knows it is stale
 	// ending is set once quit-ends-sessions has begun ending this
 	// machine's sessions: the quit that teardown runs is coming, and a
 	// quit asked while it runs asks nothing.
@@ -1018,6 +1019,7 @@ func (a *App) apply(s settings.Settings, save bool) {
 	// Stay awake with the lid closed turned off: its helper, which
 	// keepAwake just stopped, goes.
 	if old.KeepAwakeLidClosed && !s.KeepAwakeLidClosed {
+		a.lidGen++
 		removeLidHelper()
 	}
 	if old.AppIcon != s.AppIcon && a.win != nil {

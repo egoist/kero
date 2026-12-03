@@ -303,6 +303,122 @@ func TestLidInstallScript(t *testing.T) {
 	}
 }
 
+// lidInstallScript stages and checks both files before moving either into
+// place, and removes on failure only what this run installed.
+func TestLidInstallScriptRollback(t *testing.T) {
+	validRule := fmt.Sprintf("#%d ALL=(root) NOPASSWD: %s\n", os.Getuid(), lidHelper)
+	runInstall := func(t *testing.T, script, rule, helper, sudoers string, extra func(string) string) error {
+		t.Helper()
+		sh := lidInstallScript(script, rule, helper, sudoers)
+		sh = strings.ReplaceAll(sh, "/bin/mkdir -p /Library/PrivilegedHelperTools", ":")
+		sh = strings.ReplaceAll(sh, "/usr/sbin/chown root:wheel ", ": ")
+		if extra != nil {
+			sh = extra(sh)
+		}
+		return exec.Command("/bin/sh", "-c", sh).Run()
+	}
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}
+
+	t.Run("success", func(t *testing.T) {
+		dir := t.TempDir()
+		helper := filepath.Join(dir, "helper")
+		sudoers := filepath.Join(dir, "sudoers")
+		if err := runInstall(t, lidHelperScript, validRule, helper, sudoers, nil); err != nil {
+			t.Fatalf("install failed: %v", err)
+		}
+		if got, err := os.ReadFile(helper); err != nil || string(got) != lidHelperScript {
+			t.Errorf("helper: err %v, matches %v", err, string(got) == lidHelperScript)
+		}
+		if got, err := os.ReadFile(sudoers); err != nil || string(got) != validRule {
+			t.Errorf("sudoers: err %v, got %q, want %q", err, got, validRule)
+		}
+		if exists(helper+".new") || exists(sudoers+".new") {
+			t.Errorf("leftover .new files: helper.new %v, sudoers.new %v", exists(helper+".new"), exists(sudoers+".new"))
+		}
+	})
+
+	t.Run("visudo fails without existing helper", func(t *testing.T) {
+		dir := t.TempDir()
+		helper := filepath.Join(dir, "helper")
+		sudoers := filepath.Join(dir, "sudoers")
+		if err := runInstall(t, lidHelperScript, "not valid sudoers syntax\n", helper, sudoers, nil); err == nil {
+			t.Fatal("expected visudo to fail")
+		}
+		for _, p := range []string{helper, helper + ".new", sudoers, sudoers + ".new"} {
+			if exists(p) {
+				t.Errorf("%s left behind after visudo failure", filepath.Base(p))
+			}
+		}
+	})
+
+	t.Run("visudo fails with existing helper", func(t *testing.T) {
+		dir := t.TempDir()
+		helper := filepath.Join(dir, "helper")
+		sudoers := filepath.Join(dir, "sudoers")
+		if err := os.WriteFile(helper, []byte("prior helper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := runInstall(t, lidHelperScript, "not valid sudoers syntax\n", helper, sudoers, nil); err == nil {
+			t.Fatal("expected visudo to fail")
+		}
+		if got, err := os.ReadFile(helper); err != nil || string(got) != "prior helper" {
+			t.Errorf("existing helper changed: %q, %v", got, err)
+		}
+		for _, p := range []string{helper + ".new", sudoers, sudoers + ".new"} {
+			if exists(p) {
+				t.Errorf("%s left behind after visudo failure", filepath.Base(p))
+			}
+		}
+	})
+
+	t.Run("sudoers move fails without existing helper", func(t *testing.T) {
+		dir := t.TempDir()
+		helper := filepath.Join(dir, "helper")
+		sudoers := filepath.Join(dir, "sudoers")
+		failMove := func(sh string) string {
+			target := "/bin/mv -f " + sudoers + ".new " + sudoers
+			if !strings.Contains(sh, target) {
+				t.Fatalf("install script missing %q", target)
+			}
+			return strings.ReplaceAll(sh, target, "false")
+		}
+		if err := runInstall(t, lidHelperScript, validRule, helper, sudoers, failMove); err == nil {
+			t.Fatal("expected sudoers move to fail")
+		}
+		for _, p := range []string{helper, helper + ".new", sudoers, sudoers + ".new"} {
+			if exists(p) {
+				t.Errorf("%s left behind after sudoers move failure", filepath.Base(p))
+			}
+		}
+	})
+
+	t.Run("sudoers move fails with existing helper", func(t *testing.T) {
+		dir := t.TempDir()
+		helper := filepath.Join(dir, "helper")
+		sudoers := filepath.Join(dir, "sudoers")
+		if err := os.WriteFile(helper, []byte("prior helper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		failMove := func(sh string) string {
+			return strings.ReplaceAll(sh, "/bin/mv -f "+sudoers+".new "+sudoers, "false")
+		}
+		if err := runInstall(t, lidHelperScript, validRule, helper, sudoers, failMove); err == nil {
+			t.Fatal("expected sudoers move to fail")
+		}
+		if !exists(helper) {
+			t.Error("pre-existing helper was deleted after sudoers move failure")
+		}
+		for _, p := range []string{helper + ".new", sudoers, sudoers + ".new"} {
+			if exists(p) {
+				t.Errorf("%s left behind after sudoers move failure", filepath.Base(p))
+			}
+		}
+	})
+}
+
 // AppleScript reads a quoted string back as it was.
 func TestAppleScriptString(t *testing.T) {
 	s := "a \"quoted\" back\\slash\nand a line\n"
@@ -351,23 +467,57 @@ func TestKeepAwakeLidRow(t *testing.T) {
 }
 
 // A password not given turns the setting back off, and says nothing; an
-// install that failed says why.
+// install that failed says why; a stale install that finishes after the
+// setting was turned off removes the helper it just installed and ignores
+// late errors.
 func TestLidInstalled(t *testing.T) {
+	removed := 0
+	was := removeLidHelper
+	removeLidHelper = func() { removed++ }
+	t.Cleanup(func() { removeLidHelper = was })
+
 	a := testApp(t)
 	a.setKeepAwakeLidClosed(true)
-	a.lidInstalled(errCanceled)
+	a.lidInstalled(a.lidGen, errCanceled)
 	if a.set.KeepAwakeLidClosed || a.ss.toast != "" {
 		t.Errorf("canceled: setting %v, toast %q", a.set.KeepAwakeLidClosed, a.ss.toast)
 	}
 	a.setKeepAwakeLidClosed(true)
-	a.lidInstalled(errors.New("visudo: bad rule"))
+	a.lidInstalled(a.lidGen, errors.New("visudo: bad rule"))
 	if a.set.KeepAwakeLidClosed || !strings.Contains(a.ss.toast, "visudo: bad rule") {
 		t.Errorf("failed: setting %v, toast %q", a.set.KeepAwakeLidClosed, a.ss.toast)
 	}
 	a.ss.toast = ""
+	removed = 0
 	a.setKeepAwakeLidClosed(true)
-	a.lidInstalled(nil)
+	a.lidInstalled(a.lidGen, nil)
+	if !a.set.KeepAwakeLidClosed || a.ss.toast != "" || removed != 0 {
+		t.Errorf("installed: setting %v, toast %q, removed %d", a.set.KeepAwakeLidClosed, a.ss.toast, removed)
+	}
+
+	// Turned off while the password prompt was open: a late success
+	// removes the helper that just landed; a late error does nothing.
+	gen := a.lidGen
+	a.setKeepAwakeLidClosed(false)
+	removed = 0
+	a.lidInstalled(gen, nil)
+	if a.set.KeepAwakeLidClosed || removed != 1 {
+		t.Errorf("stale success while off: setting %v, removed %d, want false and 1", a.set.KeepAwakeLidClosed, removed)
+	}
+	a.lidInstalled(gen, errors.New("visudo: bad rule"))
+	if a.set.KeepAwakeLidClosed || a.ss.toast != "" {
+		t.Errorf("stale error while off: setting %v, toast %q", a.set.KeepAwakeLidClosed, a.ss.toast)
+	}
+
+	// Turned off and back on while an earlier prompt was open: a late
+	// failure from the earlier prompt must not turn the new setting off.
+	a.setKeepAwakeLidClosed(true)
+	staleGen := a.lidGen
+	a.setKeepAwakeLidClosed(false)
+	a.setKeepAwakeLidClosed(true)
+	a.lidInstalled(staleGen, errCanceled)
+	a.lidInstalled(staleGen, errors.New("late failure"))
 	if !a.set.KeepAwakeLidClosed || a.ss.toast != "" {
-		t.Errorf("installed: setting %v, toast %q", a.set.KeepAwakeLidClosed, a.ss.toast)
+		t.Errorf("stale error after re-enable: setting %v, toast %q", a.set.KeepAwakeLidClosed, a.ss.toast)
 	}
 }

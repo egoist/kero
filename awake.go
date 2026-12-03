@@ -111,18 +111,28 @@ func (a *App) setKeepAwakeLidClosed(on bool) {
 // turned on needs: away from the window, as it waits for the user's
 // password. Turned down or failed, the setting goes back off.
 func (a *App) installLid() {
+	a.lidGen++
+	gen := a.lidGen
 	go func() {
 		err := installLidHelper(locales.AwakeLidPrompt())
-		a.update(func() { a.lidInstalled(err) })
+		a.update(func() { a.lidInstalled(gen, err) })
 	}()
 }
 
 // lidInstalled takes the lid helper's install's end: the Mac kept awake
 // with its lid closed now, or the setting back off, and why, but for a
-// password the user didn't give.
-func (a *App) lidInstalled(err error) {
+// password the user didn't give. If the setting was turned off while the
+// password dialog was open, a helper that just landed is removed.
+func (a *App) lidInstalled(gen uint64, err error) {
 	if err == nil {
+		if !a.set.KeepAwakeLidClosed {
+			removeLidHelper()
+			return
+		}
 		a.keepAwake()
+		return
+	}
+	if gen != a.lidGen || !a.set.KeepAwakeLidClosed {
 		return
 	}
 	a.setKeepAwakeLidClosed(false)

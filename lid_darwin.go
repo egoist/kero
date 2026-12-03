@@ -131,22 +131,26 @@ func installLidHelper(prompt string) error {
 }
 
 // lidInstallScript is the shell script that installs the helper, script,
-// at helper, and the rule at sudoers, as root: each written beside its
-// place first and moved there, the rule once visudo finds it sound.
+// at helper, and the rule at sudoers, as root: both are written beside
+// their places and checked by visudo before either is moved into place,
+// and failure removes only what this run put there.
 func lidInstallScript(script, rule, helper, sudoers string) string {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	return fmt.Sprintf(`set -e
-trap '/bin/rm -f %[2]s.new %[4]s.new' EXIT
+rm_helper=
+trap '/bin/rm -f %[2]s.new %[4]s.new ${rm_helper:+"$rm_helper"}' EXIT
 /bin/mkdir -p /Library/PrivilegedHelperTools
 /bin/echo %[1]s | /usr/bin/base64 -D > %[2]s.new
 /usr/sbin/chown root:wheel %[2]s.new
 /bin/chmod 755 %[2]s.new
-/bin/mv -f %[2]s.new %[2]s
 /bin/echo %[3]s | /usr/bin/base64 -D > %[4]s.new
 /usr/sbin/visudo -cqf %[4]s.new
 /usr/sbin/chown root:wheel %[4]s.new
 /bin/chmod 440 %[4]s.new
+[ -e %[2]s ] || rm_helper=%[2]s
+/bin/mv -f %[2]s.new %[2]s
 /bin/mv -f %[4]s.new %[4]s
+rm_helper=
 `, b64(script), helper, b64(rule), sudoers)
 }
 
