@@ -189,8 +189,13 @@ func changeable(p string) (string, error) {
 		return "", fmt.Errorf("%s is not an absolute path", p)
 	}
 	p = filepath.Clean(p)
-	if filepath.Dir(p) == p || p == filepath.Clean(proto.Home()) {
+	if filepath.Dir(p) == p {
 		return "", fmt.Errorf("%s can't change", p)
+	}
+	if home := filepath.Clean(proto.Home()); home != "" {
+		if rel, err := filepath.Rel(home, p); err == nil && rel == "." {
+			return "", fmt.Errorf("%s can't change", p)
+		}
 	}
 	return p, nil
 }
