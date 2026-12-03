@@ -648,6 +648,22 @@ func TestEnvKeepsTheGoodValues(t *testing.T) {
 	}
 }
 
+func TestDisabledEnvRoundTrip(t *testing.T) {
+	s, problems := parse("env = API=active\nenv-disabled = API=other\nenv-disabled = BAD\nenv-disabled = X=1\n")
+	if len(problems) != 1 || !reflect.DeepEqual(s.Env, []string{"API=active"}) || !reflect.DeepEqual(s.DisabledEnv, []string{"API=other", "X=1"}) {
+		t.Fatalf("env %q, disabled %q, problems %q", s.Env, s.DisabledEnv, problems)
+	}
+	back, problems := parse(format(s, ""))
+	if len(problems) != 0 || !reflect.DeepEqual(back.Env, s.Env) || !reflect.DeepEqual(back.DisabledEnv, s.DisabledEnv) {
+		t.Fatalf("round trip: env %q, disabled %q, problems %q", back.Env, back.DisabledEnv, problems)
+	}
+	copy := clone(s)
+	copy.DisabledEnv[0] = "API=changed"
+	if s.DisabledEnv[0] != "API=other" {
+		t.Fatal("cloning settings shares disabled environment entries")
+	}
+}
+
 // new-session-directory takes a folder besides its choices, and writes it
 // back as it was given.
 func TestNewSessionDirectoryFolder(t *testing.T) {

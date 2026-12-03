@@ -45,6 +45,68 @@ func TestSettingsPages(t *testing.T) {
 	}
 }
 
+func TestEnvironmentCanBeDisabledAndEnabled(t *testing.T) {
+	a := testApp(t)
+	a.ss.draft = map[string]string{}
+	a.ss.page = "shell"
+	a.set.Env = []string{"EXAMPLE=first", "OTHER=second"}
+	tt := ui.NewTester(a.settingsView, 820, 1200)
+	tt.Frame()
+	if err := tt.Click(locales.SetEnvironment() + ": EXAMPLE=first"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(a.set.Env, []string{"OTHER=second"}) || !slices.Equal(a.set.DisabledEnv, []string{"EXAMPLE=first"}) {
+		t.Fatalf("env %q, disabled %q", a.set.Env, a.set.DisabledEnv)
+	}
+	if err := tt.Click(locales.SetEnvironment() + ": EXAMPLE=first"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(a.set.Env, []string{"OTHER=second", "EXAMPLE=first"}) || len(a.set.DisabledEnv) != 0 {
+		t.Fatalf("after enabling: env %q, disabled %q", a.set.Env, a.set.DisabledEnv)
+	}
+
+	// Two entries of one name are told apart by their value, so each
+	// switch moves its own entry and not the first of the name.
+	a.set.Env = []string{"API=old", "OTHER=second"}
+	a.set.DisabledEnv = []string{"API=new"}
+	tt.Frame()
+	if err := tt.Click(locales.SetEnvironment() + ": API=new"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(a.set.Env, []string{"API=old", "OTHER=second", "API=new"}) || len(a.set.DisabledEnv) != 0 {
+		t.Fatalf("after enabling API=new: env %q, disabled %q", a.set.Env, a.set.DisabledEnv)
+	}
+	if err := tt.Click(locales.SetEnvironment() + ": API=old"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(a.set.Env, []string{"OTHER=second", "API=new"}) || !slices.Equal(a.set.DisabledEnv, []string{"API=old"}) {
+		t.Fatalf("after disabling API=old: env %q, disabled %q", a.set.Env, a.set.DisabledEnv)
+	}
+}
+
+// Identical entries share a value, so their labels are told apart by a
+// count of which one this is.
+func TestEnvironmentLabelsIdenticalEntriesApart(t *testing.T) {
+	a := testApp(t)
+	a.ss.draft = map[string]string{}
+	a.ss.page = "shell"
+	a.set.Env = []string{"DUP=x"}
+	a.set.DisabledEnv = []string{"DUP=x"}
+	tt := ui.NewTester(a.settingsView, 820, 1200)
+	tt.Frame()
+	if err := tt.Click(locales.SetEnvironment() + ": DUP=x (2)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(a.set.Env, []string{"DUP=x", "DUP=x"}) || len(a.set.DisabledEnv) != 0 {
+		t.Fatalf("env %q, disabled %q", a.set.Env, a.set.DisabledEnv)
+	}
+}
+
 func TestFontWeightShowsTheCurrentValue(t *testing.T) {
 	a := testApp(t)
 	a.ss.draft = map[string]string{}

@@ -331,6 +331,27 @@ var keys = []key{
 			}
 			return nil
 		}},
+	{name: "env-disabled", doc: "retained environment entries not added to panes, as NAME=value; repeat it", list: true,
+		get: func(s *Settings) []string { return slices.Clone(s.DisabledEnv) },
+		set: func(s *Settings, v []string) error {
+			s.DisabledEnv = nil
+			var bad []string
+			for _, kv := range v {
+				if strings.TrimSpace(kv) == "" {
+					s.DisabledEnv = nil
+					continue
+				}
+				if !strings.Contains(kv, "=") {
+					bad = append(bad, fmt.Sprintf("%q is not NAME=value", kv))
+					continue
+				}
+				s.DisabledEnv = append(s.DisabledEnv, kv)
+			}
+			if bad != nil {
+				return fmt.Errorf("%s", strings.Join(bad, "; "))
+			}
+			return nil
+		}},
 	numberKey("scrollback-limit", "the output each pane keeps, in megabytes; 0 for none", func(s *Settings) float64 { return float64(s.Scrollback) }, func(s *Settings, n float64) { s.Scrollback = int(n) }),
 	numberKey("image-storage-limit", "the most the images a pane's programs show take, in megabytes; 0 for no limit", func(s *Settings) float64 { return float64(s.ImageLimit) }, func(s *Settings, n float64) { s.ImageLimit = int(n) }),
 
