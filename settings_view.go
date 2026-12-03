@@ -1245,6 +1245,18 @@ func (a *App) shellPage(c *ui.Context, pal *palette) {
 		})
 	})
 	settingsGroup(c, pal, locales.SetEnvironment(), locales.SetEnvironmentDetail(), func() {
+		// A switch's label tells its entry apart: two entries of one
+		// name would read alike to a screen reader, and a test's Click
+		// would always find the first. The value tells same-name entries
+		// apart; a counter does it for identical entries.
+		dups := map[string]int{}
+		for _, kv := range s.Env {
+			dups[kv]++
+		}
+		for _, kv := range s.DisabledEnv {
+			dups[kv]++
+		}
+		seen := map[string]int{}
 		for _, enabled := range []bool{true, false} {
 			entries := s.Env
 			if !enabled {
@@ -1256,11 +1268,17 @@ func (a *App) shellPage(c *ui.Context, pal *palette) {
 				if !enabled {
 					keyColor = pal.textMuted
 				}
+				occ := seen[kv] + 1
+				seen[kv] = occ
+				label := locales.SetEnvironment() + ": " + kv
+				if dups[kv] > 1 {
+					label += " (" + strconv.Itoa(occ) + ")"
+				}
 				ui.Row(c.Key("env"+strconv.FormatBool(enabled)+strconv.Itoa(i))).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, k).Font("monospace").FontSize(12.5).FontWeight(600).TextColor(keyColor)
 					ui.Text(c, v).Font("monospace").FontSize(12.5).TextColor(pal.textMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
 					on := enabled
-					toggle(c.Key("enabled"), &on, pal).Label(locales.SetEnvironment() + ": " + k).OnChange(func() {
+					toggle(c.Key("enabled"), &on, pal).Label(label).OnChange(func() {
 						if enabled {
 							a.set.Env = slices.Delete(slices.Clone(a.set.Env), i, i+1)
 							a.set.DisabledEnv = append(slices.Clone(a.set.DisabledEnv), kv)
