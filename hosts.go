@@ -291,6 +291,12 @@ func (a *App) closeHost(h *host) {
 // connect connects to this machine's kerod, starting it.
 func (a *App) connect() { a.connectHost(a.local()) }
 
+// newConnection lets a new connection be asked for its conversations:
+// the call that was under way belonged to the connection before.
+func (h *host) newConnection() {
+	h.convAsked = false
+}
+
 // connectHost connects to a host's kerod: through the remote connection
 // it has, else a new one.
 func (a *App) connectHost(h *host) {
@@ -383,6 +389,7 @@ func (a *App) connected(h *host, gen int, rc *remote.Conn, cl *client.Client, er
 		}
 		return
 	}
+	h.newConnection()
 	h.cl, h.conn, h.err, h.errKind, h.retries = cl, connReady, "", nil, 0
 	h.kerod = kerodID(h, cl)
 	h.daemonApp, h.daemonFP = cl.Welcome.App, cl.Welcome.Build
