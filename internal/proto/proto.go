@@ -310,9 +310,10 @@ type Session struct {
 	Layout *Layout `json:"layout,omitempty"`
 	// Lead is the pane the session's status comes from; Focus the pane
 	// the user was in last; Zoomed the pane that fills the session, or "".
-	Lead   string `json:"lead,omitempty"`
-	Focus  string `json:"focus,omitempty"`
-	Zoomed string `json:"zoomed,omitempty"`
+	Lead        string `json:"lead,omitempty"`
+	Focus       string `json:"focus,omitempty"`
+	Zoomed      string `json:"zoomed,omitempty"`
+	CreatedPane string `json:"createdPane,omitempty"` // the pane a split RPC made, not in state
 	// Worktree is the linked git worktree kero made for the session to
 	// work in, nil for none.
 	Worktree *Worktree `json:"worktree,omitempty"`
@@ -703,10 +704,12 @@ type (
 		// Split, a session or a pane, makes a pane beside that pane (the
 		// session's focused one) instead of a session; Direction is
 		// where: right (the default), down, left or up, and Ratio the
-		// share of the new pane, 0.5 when zero.
+		// share of the new pane, 0.5 when zero. Focus moves the session's
+		// focus to the new pane; otherwise it stays on the target.
 		Split     string  `json:"split,omitempty"`
 		Direction string  `json:"direction,omitempty"`
 		Ratio     float64 `json:"ratio,omitempty"`
+		Focus     bool    `json:"focus,omitempty"` // make the new pane the session's focus
 
 		Project string   `json:"project,omitempty"` // id or name; "" the first
 		Name    string   `json:"name,omitempty"`

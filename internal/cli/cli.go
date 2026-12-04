@@ -502,12 +502,16 @@ func run(args []string, host string) error {
 			return usageErr("kero split --url shows a page, and runs no command")
 		}
 		var s proto.Session
-		if err := c.Call("split", proto.CreateParams{Split: t.ref(), Direction: dir, Ratio: ratio,
+		if err := c.Call("split", proto.CreateParams{Split: t.ref(), Direction: dir, Ratio: ratio, Focus: f.set["focus"],
 			Dir: f.vals["dir"], Command: command, URL: f.vals["url"]}, &s); err != nil {
 			return err
 		}
+		pane := s.CreatedPane
+		if pane == "" {
+			pane = s.Focus
+		}
 		if f.set["focus"] {
-			if err := c.Call("select", proto.FocusParams{Session: s.ID, Pane: s.Focus}, nil); err != nil {
+			if err := c.Call("select", proto.FocusParams{Session: s.ID, Pane: pane}, nil); err != nil {
 				return err
 			}
 		}
@@ -516,10 +520,10 @@ func run(args []string, host string) error {
 				return err
 			}
 		} else {
-			fmt.Println(s.Focus)
+			fmt.Println(pane)
 		}
 		if f.set["wait"] {
-			return waitExit(c, s.Focus, f.vals["timeout"])
+			return waitExit(c, pane, f.vals["timeout"])
 		}
 		return nil
 

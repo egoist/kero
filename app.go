@@ -350,30 +350,7 @@ func (a *App) setState(h *host, st proto.State) {
 	if s := a.session(a.layoutDrag.session); s != nil {
 		dragged = s.Layout
 	}
-	// A CLI split makes kerod focus its new pane, but sends no select event.
-	// Follow that focus when the state with the new pane arrives.
-	var splitFocus []proto.FocusParams
-	for i := range st.Sessions {
-		next := &st.Sessions[i]
-		current := a.session(next.ID)
-		if current != nil && current.PaneByID(next.Focus) == nil && next.PaneByID(next.Focus) != nil {
-			splitFocus = append(splitFocus, proto.FocusParams{Session: next.ID, Pane: next.Focus})
-		}
-	}
 	a.mergeState(h, st)
-	for _, f := range splitFocus {
-		if a.focus == nil {
-			a.focus = map[string]string{}
-		}
-		a.focus[f.Session] = f.Pane
-		if f.Session == a.selected {
-			a.ensureTerm(f.Pane)
-			a.touch(f.Pane)
-			if !a.isBrowser(f.Pane) {
-				a.focusPane(f.Pane)
-			}
-		}
-	}
 	a.loaded = true
 	if s := a.session(a.layoutDrag.session); s != nil && s.Layout.SameShape(dragged) {
 		s.Layout = dragged

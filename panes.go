@@ -784,7 +784,7 @@ func (a *App) splitPane(s *proto.Session, at, direction string) {
 	if at == "" {
 		at = a.focusOf(s)
 	}
-	a.split(s, proto.CreateParams{Split: at, Direction: direction})
+	a.split(s, proto.CreateParams{Split: at, Direction: direction, Focus: true})
 }
 
 // split makes a pane beside another, as p asks, on the session's host,
