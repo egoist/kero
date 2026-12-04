@@ -7,6 +7,36 @@ import (
 	"kero/internal/proto"
 )
 
+func TestSplitFocusOption(t *testing.T) {
+	d := testDaemon(t)
+	s := &session{id: "s1"}
+	p, err := newPane(d, "s1", proto.Pane{ID: "a", URL: "http://example.com", Status: proto.Idle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.panes, s.focus = []*pane{p}, "a"
+	d.panes["a"] = p
+	d.sessions = []*session{s}
+
+	plain, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/plain", KeepFocus: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.focus != "a" || plain.Focus != "a" || plain.CreatedPane == "" || plain.CreatedPane == "a" {
+		t.Fatalf("plain split focus %q, response focus %q, created pane %q", s.focus, plain.Focus, plain.CreatedPane)
+	}
+
+	// An older client omits KeepFocus, so it must still get the new pane as focus.
+	focused, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/focused"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := focused.CreatedPane
+	if want == "" || s.focus != want || focused.Focus != want {
+		t.Fatalf("focused split focus %q, response focus %q, created pane %q", s.focus, focused.Focus, want)
+	}
+}
+
 // A pane that splits another reads the other's directory and size, which
 // change under the other's own lock: as its shell changes directory and
 // the clients resize it. The split takes that lock too, so that the two

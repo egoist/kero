@@ -406,9 +406,13 @@ func (d *Daemon) split(p proto.CreateParams) (proto.Session, error) {
 	}
 	s.layout = s.layout.Split(atID, pn.info.ID, p.Direction, p.Ratio)
 	s.panes = append(s.panes, pn)
-	s.focus, s.zoomed = pn.info.ID, ""
+	if !p.KeepFocus {
+		s.focus = pn.info.ID
+	}
+	s.zoomed = ""
 	d.panes[pn.info.ID] = pn
 	info := d.sessionInfo(s)
+	info.CreatedPane = pn.info.ID
 	d.mu.Unlock()
 	d.changed()
 	d.log.Printf("pane %s split from %s", pn.info.ID, atID)
