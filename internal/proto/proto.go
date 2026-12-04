@@ -704,12 +704,12 @@ type (
 		// Split, a session or a pane, makes a pane beside that pane (the
 		// session's focused one) instead of a session; Direction is
 		// where: right (the default), down, left or up, and Ratio the
-		// share of the new pane, 0.5 when zero. Focus moves the session's
-		// focus to the new pane; otherwise it stays on the target.
+		// share of the new pane, 0.5 when zero. KeepFocus preserves the
+		// session's focus instead of moving it to the new pane.
 		Split     string  `json:"split,omitempty"`
 		Direction string  `json:"direction,omitempty"`
 		Ratio     float64 `json:"ratio,omitempty"`
-		Focus     bool    `json:"focus,omitempty"` // make the new pane the session's focus
+		KeepFocus bool    `json:"keepFocus,omitempty"`
 
 		Project string   `json:"project,omitempty"` // id or name; "" the first
 		Name    string   `json:"name,omitempty"`

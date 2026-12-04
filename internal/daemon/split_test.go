@@ -18,7 +18,7 @@ func TestSplitFocusOption(t *testing.T) {
 	d.panes["a"] = p
 	d.sessions = []*session{s}
 
-	plain, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/plain"})
+	plain, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/plain", KeepFocus: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,8 @@ func TestSplitFocusOption(t *testing.T) {
 		t.Fatalf("plain split focus %q, response focus %q, created pane %q", s.focus, plain.Focus, plain.CreatedPane)
 	}
 
-	focused, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/focused", Focus: true})
+	// An older client omits KeepFocus, so it must still get the new pane as focus.
+	focused, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/focused"})
 	if err != nil {
 		t.Fatal(err)
 	}

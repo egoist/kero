@@ -406,7 +406,7 @@ func (d *Daemon) split(p proto.CreateParams) (proto.Session, error) {
 	}
 	s.layout = s.layout.Split(atID, pn.info.ID, p.Direction, p.Ratio)
 	s.panes = append(s.panes, pn)
-	if p.Focus {
+	if !p.KeepFocus {
 		s.focus = pn.info.ID
 	}
 	s.zoomed = ""

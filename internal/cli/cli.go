@@ -502,7 +502,7 @@ func run(args []string, host string) error {
 			return usageErr("kero split --url shows a page, and runs no command")
 		}
 		var s proto.Session
-		if err := c.Call("split", proto.CreateParams{Split: t.ref(), Direction: dir, Ratio: ratio, Focus: f.set["focus"],
+		if err := c.Call("split", proto.CreateParams{Split: t.ref(), Direction: dir, Ratio: ratio, KeepFocus: !f.set["focus"],
 			Dir: f.vals["dir"], Command: command, URL: f.vals["url"]}, &s); err != nil {
 			return err
 		}
