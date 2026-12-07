@@ -32,7 +32,7 @@ keybind = cmd+shift+d=pane.split.down
 ファイルには変更したものだけを書けば十分です。それ以外はデフォルトのままです。
 
 ```sh
-kero config edit              # $EDITOR で開く
+kero config edit              # $VISUAL か $EDITOR で開く
 kero config show              # すべてのキーと現在の値
 kero config check             # 不明なキー、不正な値、agents.toml の問題を報告
 ```
@@ -74,6 +74,7 @@ kero config check             # 不明なキー、不正な値、agents.toml の
 | `line-height`         | `1.22`     | フォントの行の高さに対する倍率                                           |
 | `cell-width`          | `1`        | セルの幅。フォントの幅に対する倍率で、`0.8` から `2`。文字の大きさは変わらない |
 | `font-ligatures`      | `true`     | フォントが描くとおりに文字をつなげる                                     |
+| `font-feature`        |            | フォントの OpenType 特徴、Ghostty と同じ形: `ss01` でオン、`-calt` でオフ、`cv05=2` で代替を選ぶ。カンマ区切りか繰り返しで複数指定、`font-ligatures` の後に適用 |
 | `font-thicken`        | `false`    | Ghostty と同じく、線を太くする                                           |
 | `minimum-contrast`    | `3`        | テキストが背景に対して保つ最小のコントラスト。`1`（なし）から `21`。Ghostty と同じく、暗い背景向けの色が明るい背景でも読めるようにする |
 | `window-padding-color` | `extend` | ターミナルの文字の周りの余白に表示するもの。`background` はターミナルの背景、`extend` は隣のセルの色（背景のままの行を除く）、`extend-always` は常に隣のセルの色。Ghostty と同じ。`background` にすると、プログラムの下部のバーは 1 行の高さのままになる |
@@ -97,8 +98,11 @@ kero config check             # 不明なキー、不正な値、agents.toml の
 | ------------------ | ---------- | -------------------------------------------------------------- |
 | `command`          |            | 新しいペインのシェル。空欄ならログインシェル                   |
 | `env`              |            | `NAME=value` として、すべてのペインの環境変数に追加する。繰り返して指定する |
+| `env-disabled`     |            | ペインに追加せずに保持する `NAME=value`。繰り返して指定できる |
 | `scrollback-limit` | `4`        | 各ペインが保持する出力（メガバイト単位）。`0` で保持しない     |
 | `image-storage-limit` | `64`   | 各ペインでプログラムが表示する画像が占める最大量（メガバイト単位）。`0` で無制限 |
+
+zsh は Kero の `.zshenv` から始まり、これが `ZDOTDIR` をあなたのものへ戻す（または解除する）とともに、zsh と同じように起動ファイルを実行します。さらに各プロンプトの開始位置と終了位置を記すので、ターミナルはリサイズのとき、zsh が描き直す前にプロンプトを消せます。これがないと、Powerlevel10k のようにターミナル幅いっぱいのプロンプトが、幅ごとにコピーを残します。
 
 ## 通知
 
@@ -115,7 +119,7 @@ kero config check             # 不明なキー、不正な値、agents.toml の
 
 | キー             | デフォルト | 説明                                                |
 | ---------------- | ---------- | --------------------------------------------------- |
-| `remote-control` | `true`     | `kero do` と `kero focus` によるアプリの操作を許可する |
+| `remote-control` | `true`     | `kero do`、`kero focus`、`kero browser` によるアプリの操作を許可する |
 
 ## ホスト
 
@@ -147,7 +151,7 @@ kero config check             # 不明なキー、不正な値、agents.toml の
 | `browser-block-ads`   | `true`                     | ブラウザペインで[広告とトラッカーをブロック](./panes.md#blocking-ads)する           |
 | `browser-filter-list` | `easylist`、`easyprivacy`  | ブロックに使うフィルタリスト。リストごとに繰り返す。空欄ならなし                    |
 
-`browser-filter-list` には、Kero が提供するリストの名前か、Adblock Plus 構文の任意のリストの `https://` URL を指定します:
+`browser-filter-list` には、Kero が提供するリストの名前か、Adblock Plus 構文の任意のリストの `https://` か `http://` URL を指定します:
 
 | 名前               | リスト                                                              |
 | ------------------ | ------------------------------------------------------------------- |

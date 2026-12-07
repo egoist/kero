@@ -331,6 +331,27 @@ var keys = []key{
 			}
 			return nil
 		}},
+	{name: "env-disabled", doc: "retained environment entries not added to panes, as NAME=value; repeat it", list: true,
+		get: func(s *Settings) []string { return slices.Clone(s.DisabledEnv) },
+		set: func(s *Settings, v []string) error {
+			s.DisabledEnv = nil
+			var bad []string
+			for _, kv := range v {
+				if strings.TrimSpace(kv) == "" {
+					s.DisabledEnv = nil
+					continue
+				}
+				if !strings.Contains(kv, "=") {
+					bad = append(bad, fmt.Sprintf("%q is not NAME=value", kv))
+					continue
+				}
+				s.DisabledEnv = append(s.DisabledEnv, kv)
+			}
+			if bad != nil {
+				return fmt.Errorf("%s", strings.Join(bad, "; "))
+			}
+			return nil
+		}},
 	numberKey("scrollback-limit", "the output each pane keeps, in megabytes; 0 for none", func(s *Settings) float64 { return float64(s.Scrollback) }, func(s *Settings, n float64) { s.Scrollback = int(n) }),
 	numberKey("image-storage-limit", "the most the images a pane's programs show take, in megabytes; 0 for no limit", func(s *Settings) float64 { return float64(s.ImageLimit) }, func(s *Settings, n float64) { s.ImageLimit = int(n) }),
 
@@ -648,13 +669,29 @@ func parse(data string) (Settings, []string) {
 	return s, problems
 }
 
+// checkWritable says a value the file cannot hold: it is read a line at a
+// time, so a value with a line break in it would be two lines, and the
+// second one a setting of its own — the font size, where the user asked
+// for an environment variable.
+func checkWritable(s Settings) error {
+	for i := range keys {
+		k := &keys[i]
+		for _, v := range k.get(&s) {
+			if strings.Contains(v, "\n") {
+				return fmt.Errorf("the value of %s cannot hold a line break", k.name)
+			}
+		}
+	}
+	return nil
+}
+
 // quote wraps a value the reader would take wrong: one with a # in it,
-// one with spaces at its edges, an empty one. The quotes are
+// one with spaces or a pair of quotes at its edges, an empty one. The quotes are
 // delimiters — the reader strips them again — so the value goes in as
 // it lies: strconv.Quote escaped a backslash, which the reader never
 // unescaped, so a value with a # in it gained one on every save.
 func quote(v string) string {
-	if v == "" || strings.ContainsAny(v, "#") || strings.TrimSpace(v) != v {
+	if v == "" || strings.ContainsAny(v, "#") || strings.TrimSpace(v) != v || (len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"') {
 		return `"` + v + `"`
 	}
 	return v

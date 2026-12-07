@@ -103,6 +103,29 @@ func TestWorktreeSession(t *testing.T) {
 	d.removeSession(other.ID)
 }
 
+func TestWorktreeStateFromMainHEAD(t *testing.T) {
+	d := testDaemon(t)
+	repo := gitRepo(t)
+	d.projects = []proto.Project{{ID: "pr", Name: "repo", Dir: repo}}
+	runGit(t, repo, "checkout", "--detach", "HEAD")
+	s, err := d.create(proto.CreateParams{Dir: repo, Worktree: "wip", Base: "HEAD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Worktree == nil || s.Worktree.Base != "HEAD" {
+		t.Fatalf("worktree = %+v", s.Worktree)
+	}
+	runGit(t, s.Worktree.Path, "commit", "-q", "--allow-empty", "-m", "work")
+	wc, err := d.checkWorktree(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wc.Unpushed != 1 || wc.Merged {
+		t.Fatalf("check = %+v, want one unpushed commit and not merged", wc)
+	}
+	d.removeSession(s.ID)
+}
+
 // A session whose pane never starts leaves no worktree behind: the
 // worktree it would have worked in goes with it, so that the next try at
 // the same branch works.
@@ -192,5 +215,49 @@ func TestWorktreePath(t *testing.T) {
 	}
 	if got := worktreePath(main, "x", "../trees"); got != filepath.FromSlash("/src/trees/kero/x") {
 		t.Error(got)
+	}
+}
+
+// A directory whose git cannot be read is not "in no git repository": the
+// failure is said as what it is, so a worktree is not refused under a name
+// that says the files are not there.
+func TestAddWorktreeSaysAGitThatCannotBeRead(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	d := testDaemon(t)
+	// Outside any repository: the common case, and no failure.
+	if _, err := d.addWorktree(t.TempDir(), "x", ""); err == nil || !strings.Contains(err.Error(), "is in no git repository") {
+		t.Errorf("outside a repository: %v", err)
+	}
+	// A .git file that points nowhere names a gitdir git cannot read: the
+	// directory is there, so this is a failure, not an absence.
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nonexistent/here\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.addWorktree(broken, "x", "")
+	if err == nil || strings.Contains(err.Error(), "is in no git repository") {
+		t.Fatalf("a git that cannot be read said %v, want its failure", err)
+	}
+	// The failure git gave is carried, whatever words its version gives
+	// it: the command that failed names it.
+	if !strings.Contains(err.Error(), "git rev-parse") {
+		t.Errorf("said %v, want the git failure it read", err)
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions without root privileges")
+	}
+	// A repository that cannot be entered fails the chdir before git
+	// runs: also a read that failed, not an absence.
+	locked := t.TempDir()
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	_, err = d.addWorktree(locked, "x", "")
+	if err == nil || strings.Contains(err.Error(), "is in no git repository") {
+		t.Errorf("a repository it could not enter said %v, want the chdir's failure", err)
 	}
 }

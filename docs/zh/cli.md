@@ -41,9 +41,11 @@ kero restart <pane>              # 重新启动已退出窗格的 shell
 | `-d`, `--dir <dir>`         | 在该目录启动（默认为当前目录）                  |
 | `-f`, `--focus`             | 在 app 中显示它                                 |
 | `-w`, `--wait`              | 等待它的命令结束，并以该命令的退出码退出        |
+| `-t`, `--timeout <dur>`     | 配合 `--wait` 使用的等待时长上限（默认：不限） |
 | `-u`, `--url <url>`         | 打开显示该网页的浏览器，而不是 shell            |
 | `--worktree <branch>`       | 在专属的 git 工作树中、以新分支启动（[详情](./changes.md#sessions-in-their-own-worktree)） |
 | `--base <ref>`              | 工作树分支的起点（默认：默认分支）              |
+| `--json`                    | 以 JSON 输出该会话                              |
 
 ## 输入与读取
 
@@ -128,7 +130,9 @@ kero events --for waiting --once          # 第一个事件之后就退出
 ```sh
 kero split --url localhost:3000            # 打开网页，并打印窗格的 id
 kero browser open localhost:3000/todos     # 前往某个网页，并等待加载完成
-kero browser type '#new-todo' "Buy milk" --enter
+kero browser snapshot                      # 页面显示的内容，每个元素带一个 ref
+kero browser type --ref e3 "Buy milk" --enter
+kero browser click --ref e5
 kero browser wait '.todo-list li'          # 等到某个元素出现
 kero browser wait --text "1 item left"     # 等到某段文本出现
 kero browser text                          # 页面的文本
@@ -144,15 +148,20 @@ kero browser eval 'document.title'
 | `back`, `forward`, `reload`     | 后退、前进或重新加载页面，并等待完成 |
 | `text [selector]`               | 打印页面的可见文本，或第一个匹配元素的文本 |
 | `html [selector]`               | 打印页面的 HTML，或该元素的 HTML |
+| `snapshot [selector]`           | 把页面显示的内容打印为角色和名称的树（`button "Add"`、`textbox "Email"`），每个元素带一个 ref；指定选择器时只打印该元素的部分 |
 | `click <selector>`              | 像鼠标一样点击该元素 |
 | `type <selector> <text…>`       | 向输入框输入文本，替换原有内容；`--enter` 会在之后按回车，从而提交所在表单 |
 | `wait [selector] [--text text]` | 等到元素或文本出现；两者都不给时，等到页面加载完成 |
 | `eval <js…>`                    | 在页面中运行 JavaScript 并打印结果：字符串原样输出，其他值输出为 JSON |
 | `screenshot [-o file.png]`      | 保存页面截图，并打印保存位置；`-o -` 会写到标准输出 |
+| `cookies save [file]`           | 把浏览器的 Cookie 保存到文件，未指定文件则打印；`--domain` 只保存某个站点的 |
+| `cookies load <file>`           | 从文件加载 Cookie；`--domain` 只加载某个站点的 |
 
-选择器是 CSS 选择器，在 shell 中记得加引号。需要元素的命令会等它出现，`--timeout`（默认 `10s`）设定这些命令以及页面加载最多等多久。`type` 和 `eval` 接受 `-`，表示从标准输入读取文本。
+选择器是 CSS 选择器，在 shell 中记得加引号。凡是命令接受选择器的地方，都可以用 `--ref` 传入 `snapshot` 给出的 ref（`kero browser click --ref e5`）。元素在页面跳转前一直保留它的 ref；元素已消失的 ref 会直接失败，而不是去猜另一个元素。需要元素的命令会等它出现，`--timeout`（默认 `10s`）设定这些命令以及页面加载最多等多久。`type` 和 `eval` 接受 `-`，表示从标准输入读取文本。
 
-点击和输入发送的是真实鼠标和键盘会产生的事件，所以 React 等框架构建的页面也能收到。截图需要窗格显示在屏幕上：先用 `kero focus` 显示它。其余命令对任何浏览器窗格都有效，无论是否显示。
+点击和输入发送的是真实鼠标和键盘会产生的事件，所以 React 等框架构建的页面也能收到。每个命令对任何浏览器窗格都有效，无论是否显示：对未显示在屏幕上的窗格截图，也不会夺走你手头工作的焦点。
+
+浏览器窗格共享 Cookie，并在 Kero 重启后保留。`cookies` 以 Playwright 的 storage state（JSON）保存；文件名以 `.txt` 结尾时，保存为 curl 和浏览器扩展通用的 Netscape `cookies.txt`。`load` 两者都能读。Cookie 意味着登录态：只把这个文件交给信得过你登录态的对象。Cookie 只留在这台机器上，主机上的程序无法保存或读取。
 
 和 `kero do` 一样，`kero browser` 需要开启 **设置 › 智能体** 中的 **远程控制**，并且 app 处于打开状态。
 
@@ -194,13 +203,13 @@ kero diff review --branch                 # 自默认分支以来的改动
 kero config path                 # 配置文件所在位置
 kero config show                 # 每个配置项及其值
 kero config show --defaults      # 每个配置项的默认值
-kero config edit                 # 在 $EDITOR 中打开它
+kero config edit                 # 在 $VISUAL 或 $EDITOR 中打开它
 kero config check                # 报告未知的配置项、无效的值和agents.toml 的问题
 kero projects                    # 按边栏的顺序列出项目
 kero projects move <project> top # 移动：top、bottom、up、down 或位置（1 为顶部）
 kero skill setup                 # 教编程智能体使用 kero
 kero daemon status|stop|restart  # 管理 kerod
-kero daemon install-service      # 让 kerod 随系统启动（systemd、launchd）
+kero daemon install-service      # 让 kerod 随系统启动（systemd、launchd、任务计划程序）
 kero daemon serve                # 在前台运行 kerod，供服务管理器使用
 kero clients                     # 查看谁连接着 kerod
 ```
@@ -226,7 +235,7 @@ kero -H devbox daemon update     # 将那里的 Kero 更新到本机的版本
 
 ## 执行 app 操作
 
-`kero do` 可以执行 app 的任意操作，与菜单中的操作相同。它需要 **远程控制**，该选项在 **设置 › 智能体** 中默认开启。
+`kero do` 执行远程控制所允许的 app 操作——菜单里的操作大部分都可以，查找、关闭、打开位置这类仅限 app 内部的操作不在其中。`kero actions` 可列出它们。它需要 **远程控制**，该选项在 **设置 › 智能体** 中默认开启。
 
 ```sh
 kero actions                     # 列出所有操作
@@ -247,4 +256,4 @@ kero do sidebar.toggle
 
 等待程序的命令，即 `kero wait --exit` 和 `--wait`，改为以该程序的退出码退出；当窗格的 shell 以错误退出时，`kero wait` 也是如此。等待超时则以 `1` 退出。
 
-给 `ls`、`status` 和 `projects` 加上 `--json`，可得到便于程序处理的输出。
+给 `ls`、`status`、`projects`、`new`、`split`、`wait`、`events`、`history`、`resume`、`hosts` 和 `clients` 加上 `--json`，可得到便于程序处理的输出。

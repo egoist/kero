@@ -35,7 +35,15 @@ Windows と Linux では、<kbd>Ctrl</kbd> と文字キーの組み合わせは�
 | 閉じる                       | <kbd>⌘</kbd> <kbd>W</kbd>              | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>W</kbd> | `pane.close`        |
 | セッションを閉じる           | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>W</kbd> | –                                             | `session.close`     |
 
-<kbd>⌘</kbd> <kbd>1</kbd>–<kbd>9</kbd>（Windows と Linux では <kbd>Ctrl</kbd> <kbd>1</kbd>–<kbd>9</kbd>）でサイドバーのセッションへ、<kbd>Ctrl</kbd> <kbd>Tab</kbd> で次のセッションへ移動します。
+<kbd>⌘</kbd> <kbd>1</kbd>–<kbd>9</kbd>（Windows と Linux では <kbd>Ctrl</kbd> <kbd>1</kbd>–<kbd>9</kbd>）でサイドバーのセッションへ、<kbd>Ctrl</kbd> <kbd>Tab</kbd> で次のセッションへ、<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> で前のセッションへ移動します。
+
+## 編集
+
+| アクション      | macOS                     | Windows と Linux                              | アクション ID    |
+| --------------- | ------------------------- | --------------------------------------------- | ---------------- |
+| 検索…           | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd> | `find.open`      |
+| 次を検索        | <kbd>⌘</kbd> <kbd>G</kbd> | –                                             | `find.next`      |
+| 前を検索        | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd> | –                                | `find.previous`  |
 
 ## ペイン
 
@@ -76,3 +84,7 @@ keybind = ctrl+`=quickTerminal.toggle
 ```
 
 専用のセッション「クイックターミナル」を表示し、隠している間も Kero を終了した後も動き続け、サイドバーにも他のセッションと一緒に表示されます。シェルが終了すると、次に押したときに新しいシェルが始まります。**表示 › クイックターミナル** やメニューバーのアイコンのメニューからも開け、`kero do quickTerminal.toggle` でスクリプトから切り替えられます。
+
+クイックターミナルにフォーカスがある間、セッションの作成、ペインの分割、ブラウザーペインの作成、セッションの切り替え、検索など、メインウィンドウの操作はメニューとショートカットから利用できません。「閉じる」と「セッションを閉じる」はシェルを終了せずにクイックターミナルを隠します。設定、文字サイズ、テーマ、ターミナルのコピーと貼り付けは引き続き使えます。`kero do` による操作は変わりません。
+
+Wayland では、デスクトップが XDG デスクトップポータルを通してショートカットを割り当てるため、確認を求められることがあります。ポータルのグローバルショートカットに対応していないデスクトップでは、独自のキーボード設定で `kero do quickTerminal.toggle` をキーに割り当てられます。

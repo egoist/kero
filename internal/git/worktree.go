@@ -3,7 +3,9 @@ package git
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -56,7 +58,12 @@ func (r Repo) AddWorktree(ctx context.Context, path, branch, base string) error 
 // it as .gitignore would, without a change of the repository's own.
 func (r Repo) Exclude(pattern string) error {
 	path := filepath.Join(r.Common, "info", "exclude")
-	b, _ := os.ReadFile(path)
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// An exclude that is there but cannot be read is not one with no
+		// rules in it: the write below would take the user's rules away.
+		return err
+	}
 	for _, l := range strings.Split(string(b), "\n") {
 		if strings.TrimSpace(l) == pattern {
 			return nil
@@ -90,6 +97,23 @@ func (r Repo) State(ctx context.Context, branch, base string) (WorktreeState, er
 	if err != nil {
 		return WorktreeState{}, err
 	}
+	if base == "HEAD" && branch != "" {
+		if main := r.Main(); main != "" {
+			mainRepo, err := Open(ctx, main)
+			if err != nil {
+				return WorktreeState{}, err
+			}
+			mst, err := mainRepo.Status(ctx)
+			if err != nil {
+				return WorktreeState{}, err
+			}
+			if mst.Branch != "" && mst.Branch != branch {
+				base = mst.Branch
+			} else if mst.Head != "" {
+				base = mst.Head
+			}
+		}
+	}
 	ws := WorktreeState{Files: st.Files}
 	if branch == "" || !r.HasBranch(branch) {
 		return ws, nil
@@ -106,6 +130,17 @@ func (r Repo) State(ctx context.Context, branch, base string) (WorktreeState, er
 	ws.Unpushed, _ = strconv.Atoi(strings.TrimSpace(string(out)))
 	if base != "" {
 		_, err := run(ctx, r.Root, nil, "merge-base", "--is-ancestor", ref, base)
+		if err != nil {
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+				// Exit 1 is the answer — no, the base does not have
+				// every commit. Any other failure had no answer — a git
+				// that broke mid-question — which is a failure to say,
+				// not "not merged": that would ask the user to force
+				// away commits no check ever saw.
+				return WorktreeState{}, err
+			}
+		}
 		ws.Merged = err == nil
 	}
 	return ws, nil
@@ -119,8 +154,10 @@ func RemoveWorktree(ctx context.Context, main, path, branch, base string) error 
 		// A worktree that is not there is not a worktree that stays:
 		// the user removed it, or another session's close did, and
 		// git says of the one that is gone that it is no working
-		// tree. There is nothing left to remove.
-		if _, statErr := os.Lstat(path); statErr == nil {
+		// tree. There is nothing left to remove. A look that failed
+		// for any other reason — the folder cannot be entered — says
+		// neither, which is a failure to say, not "it is gone".
+		if _, statErr := os.Lstat(path); statErr == nil || !errors.Is(statErr, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -129,7 +166,13 @@ func RemoveWorktree(ctx context.Context, main, path, branch, base string) error 
 	}
 	ref := "refs/heads/" + branch
 	if _, err := run(ctx, main, nil, "merge-base", "--is-ancestor", ref, base); err != nil {
-		return nil // not merged: the branch stays, with its commits
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil // not merged: the branch stays, with its commits
+		}
+		// The question had no answer — a base that is gone, a git that
+		// is broken — which is a failure, not "not merged": say it.
+		return err
 	}
 	_, err := run(ctx, main, nil, "branch", "-D", "--", branch)
 	return err

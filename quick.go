@@ -184,8 +184,13 @@ func (a *App) makeQuick() {
 		e.PreventDefault()
 		a.hideQuick()
 	})
-	// It goes as the user goes elsewhere, as Ghostty's does.
-	q.win.OnBlur(a.hideQuick)
+	q.win.OnFocus(func() { a.menuWindow(mygo.App.Menu(), q.win) })
+	// It goes as the user goes elsewhere, as Ghostty's does. Restore
+	// the menus for the next window, even while the panel slides away.
+	q.win.OnBlur(func() {
+		a.menuWindow(mygo.App.Menu(), nil)
+		a.hideQuick()
+	})
 }
 
 // attachQuick attaches the quick terminal to its session's pane, the one
@@ -256,37 +261,46 @@ func (a *App) attachQuick() {
 			return
 		}
 		g := &gated{Stream: stream, ready: make(chan struct{})}
-		o := a.termOptions(id, g)
-		o.ResizeByConn = true
-		// No card under it: the terminal paints its background.
-		o.Transparent = false
-		o.Padding = terminal.Padding{X: 16, Y: 10}
-		o.OnCopy = nil // the window's toast is not in sight
-		term, err := terminal.New(o)
-		if err != nil {
-			stream.Close()
-			q.win.Update(func() {
+		// The terminal is made where the options may read the app: the
+		// main thread's, delivered here when it is registered.
+		reg := make(chan *terminal.Terminal, 1)
+		q.win.Update(func() {
+			if q.e != e {
+				stream.Close()
+				reg <- nil
+				return
+			}
+			// The options take the app's state, which is the main
+			// thread's alone: the goroutine may only dial.
+			o := a.termOptions(id, g)
+			o.ResizeByConn = true
+			// No card under it: the terminal paints its background.
+			o.Transparent = false
+			o.Padding = terminal.Padding{X: 16, Y: 10}
+			o.OnCopy = nil // the window's toast is not in sight
+			term, err := terminal.New(o)
+			if err != nil {
+				stream.Close()
 				if q.e == e {
 					e.err = err.Error()
 				}
-			})
-			return
-		}
-		term.Resize(stream.Welcome.Cols, stream.Welcome.Rows)
-		stream.OnResized = term.Resize
-		close(g.ready)
-		q.win.Update(func() {
-			if q.e != e {
-				term.Close()
-				stream.Close()
+				reg <- nil
 				return
 			}
+			term.Resize(stream.Welcome.Cols, stream.Welcome.Rows)
+			stream.OnResized = term.Resize
+			close(g.ready)
 			e.term, e.stream = term, stream
 			// It takes the panel's size, which another window may have
 			// given another.
 			go stream.Claim()
 			q.ref.Focus()
+			reg <- term
 		})
+		term := <-reg
+		if term == nil {
+			return
+		}
 		// The pane ended, as its shell exited: the next show starts
 		// another, or shows the session's next pane.
 		<-term.Done()
@@ -338,9 +352,36 @@ func (a *App) quickChanged() {
 	}
 }
 
+// quickActionAllowed names what the single-pane panel can handle. New
+// main-window actions are unavailable here until explicitly supported.
+func quickActionAllowed(id string) bool {
+	switch id {
+	case quickAction, "settings.open", "pane.close", "session.close",
+		"text.bigger", "text.smaller", "text.reset", "theme.toggle":
+		return true
+	}
+	return false
+}
+
+// quickShortcuts consumes unavailable actions' keys, including user
+// bindings. Disabling a native menu alone can pass a Control key through
+// to the shell (for example Ctrl+D, which would end it).
+func (a *App) quickShortcuts(c *ui.Context) {
+	for _, act := range actions.All {
+		if quickActionAllowed(act.ID) {
+			continue
+		}
+		mods, key := shortcutKey(a.accelerator(act))
+		if key != ui.KeyUnknown {
+			c.OnShortcut(mods, key, func() {})
+		}
+	}
+}
+
 // quickView is the panel's content: the terminal, or what keeps it.
 func (a *App) quickView(c *ui.Context) {
 	q := &a.quick
+	a.quickShortcuts(c)
 	a.looks()
 	pal := paletteFor(c)
 	c.Root().Background(lookFor(c).term.Background)

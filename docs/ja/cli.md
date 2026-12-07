@@ -41,9 +41,11 @@ kero restart <pane>              # 終了したペインのシェルを再び開
 | `-d`, `--dir <dir>`         | そこで開始する（デフォルト: 現在のディレクトリ） |
 | `-f`, `--focus`             | アプリで表示する                                |
 | `-w`, `--wait`              | コマンドの終了を待ち、その終了ステータスで終了する |
+| `-t`, `--timeout <dur>`     | `--wait` の待ち時間の上限（既定: 無制限）       |
 | `-u`, `--url <url>`         | シェルの代わりに、ページを表示するブラウザを開く |
 | `--worktree <branch>`       | 専用の git ワークツリーで、新しいブランチで開始する（[詳しく](./changes.md#sessions-in-their-own-worktree)） |
 | `--base <ref>`              | ワークツリーのブランチの起点（既定: デフォルトブランチ） |
+| `--json`                    | セッションを JSON で出力する                    |
 
 ## 入力と読み取り
 
@@ -129,7 +131,9 @@ kero events --for waiting --once          # 最初の 1 件で終了
 ```sh
 kero split --url localhost:3000            # ページを開き、ペインの ID を出力
 kero browser open localhost:3000/todos     # ページへ移動し、読み込みを待つ
-kero browser type '#new-todo' "Buy milk" --enter
+kero browser snapshot                      # ページの内容、各要素に ref
+kero browser type --ref e3 "Buy milk" --enter
+kero browser click --ref e5
 kero browser wait '.todo-list li'          # 要素が表示されるまで
 kero browser wait --text "1 item left"     # テキストが表示されるまで
 kero browser text                          # ページのテキスト
@@ -145,15 +149,20 @@ kero browser eval 'document.title'
 | `back`、`forward`、`reload`     | 戻る、進む、または再読み込みして、それを待つ |
 | `text [selector]`               | ページの表示テキスト、または最初に一致した要素のテキストを出力 |
 | `html [selector]`               | ページ、または要素の HTML を出力 |
+| `snapshot [selector]`           | ページの内容を役割と名前のツリーとして出力（`button "Add"`、`textbox "Email"` など）、各要素に ref が付く。セレクタを指定するとその要素の部分だけ |
 | `click <selector>`              | マウスと同じように要素をクリック |
 | `type <selector> <text…>`       | フィールドの内容を置き換えてテキストを入力。`--enter` を付けるとその後 Enter を押し、フォームを送信する |
 | `wait [selector] [--text text]` | 要素かテキストが表示されるまで待つ。どちらもなければページの読み込みまで |
 | `eval <js…>`                    | ページで JavaScript を実行し、その値を出力: 文字列はそのまま、それ以外は JSON |
 | `screenshot [-o file.png]`      | ページの画像を保存し、その場所を出力。`-o -` で標準出力に書き出す |
+| `cookies save [file]`           | ブラウザの Cookie をファイルに保存、指定がなければ出力。`--domain` でそのサイトのものだけ |
+| `cookies load <file>`           | ファイルから Cookie を読み込む。`--domain` でそのサイトのものだけ |
 
-セレクタは CSS セレクタです。シェルでは引用符で囲んでください。要素が必要なコマンドは要素が現れるのを待ち、`--timeout`（デフォルト `10s`）でそれらとページの読み込みにかけてよい時間を設定します。`type` と `eval` は、`-` で標準入力からテキストを受け取ります。
+セレクタは CSS セレクタです。シェルでは引用符で囲んでください。コマンドがセレクタを受け取る場所では、代わりに `snapshot` が付けた ref を `--ref` で渡せます（`kero browser click --ref e5`）。要素はページが別のページへ移るまでその ref を保ち、要素がなくなった ref は、ほかの要素を推測するのではなく失敗します。要素が必要なコマンドは要素が現れるのを待ち、`--timeout`（デフォルト `10s`）でそれらとページの読み込みにかけてよい時間を設定します。`type` と `eval` は、`-` で標準入力からテキストを受け取ります。
 
-クリックと入力は本物のマウスとキーボードと同じイベントを送るので、React などのフレームワークで作られたページもそれを受け取ります。スクリーンショットにはペインが画面に表示されている必要があります: 先に `kero focus` で表示してください。それ以外は、表示されているかどうかにかかわらず、どのブラウザペインでも動きます。
+クリックと入力は本物のマウスとキーボードと同じイベントを送るので、React などのフレームワークで作られたページもそれを受け取ります。どのコマンドも、表示されているかどうかにかかわらず、どのブラウザペインでも動きます: 画面に表示されていないペインのスクリーンショットは、作業中のことからフォーカスを奪いません。
+
+ブラウザペインは Cookie を共有し、Kero を再起動しても保ちます。`cookies` は Playwright のストレージ状態（JSON）として保存し、ファイル名が `.txt` なら curl やブラウザ拡張が書く Netscape の `cookies.txt` としても保存します。`load` はどちらも読み込みます。Cookie はサイトへのサインインです: ファイルはログインを預けてもよい相手にだけ渡してください。Cookie はこのマシンの外に出ないので、ホスト上のプログラムは保存も読み込みもできません。
 
 `kero do` と同じく、`kero browser` には **設定 › エージェント** のリモート操作と、アプリが開いていることが必要です。
 
@@ -195,13 +204,13 @@ kero diff review --branch                 # デフォルトブランチ以降
 kero config path                 # 設定ファイルの場所
 kero config show                 # すべてのキーとその値
 kero config show --defaults      # すべてのキーの初期値
-kero config edit                 # $EDITOR で開く
+kero config edit                 # $VISUAL か $EDITOR で開く
 kero config check                # 不明なキー、不正な値、agents.toml の問題を報告
 kero projects                    # プロジェクトをサイドバーの順に一覧
 kero projects move <project> top # 移動: top、bottom、up、down、または位置 (1 が先頭)
 kero skill setup                 # コーディングエージェントに kero の使い方を教える
 kero daemon status|stop|restart  # kerod を管理
-kero daemon install-service      # マシンの起動とともに kerod を実行（systemd、launchd）
+kero daemon install-service      # マシンの起動とともに kerod を実行（systemd、launchd、タスクスケジューラ）
 kero daemon serve                # サービスマネージャ向けに kerod をフォアグラウンドで実行
 kero clients                     # kerod に接続しているもの
 ```
@@ -227,7 +236,7 @@ kero -H devbox daemon update     # そこの Kero をこちらのバージョン
 
 ## アプリのアクションを実行する
 
-`kero do` は、メニューと同じアプリのアクションをどれでも実行します。**設定 › エージェント** のリモート操作（デフォルトでオン）が必要です。
+`kero do` は、リモート操作で許されたアプリのアクションを実行します。メニューにあるものの大半がこれに当たりますが、検索、閉じる、場所を開くなどアプリ内だけのものは含まれません。`kero actions` でその一覧を得られます。**設定 › エージェント** のリモート操作（デフォルトでオン）が必要です。
 
 ```sh
 kero actions                     # 一覧を表示
@@ -248,4 +257,4 @@ kero do sidebar.toggle
 
 プログラムを待つコマンド（`kero wait --exit` と `--wait`）は、代わりにそのプログラムの終了ステータスで終了します。ペインのシェルがエラーで終了したときの `kero wait` も同じです。タイムアウトした待機は `1` で終了します。
 
-`ls`、`status`、`projects` に `--json` を付けると、機械で読める形式で出力します。
+`ls`、`status`、`projects`、`new`、`split`、`wait`、`events`、`history`、`resume`、`hosts`、`clients` に `--json` を付けると、機械で読める形式で出力します。

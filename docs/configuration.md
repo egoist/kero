@@ -32,7 +32,7 @@ keybind = cmd+shift+d=pane.split.down
 The file only needs what you change. Everything else keeps its default.
 
 ```sh
-kero config edit              # open it in $EDITOR
+kero config edit              # open it in $VISUAL or $EDITOR
 kero config show              # every key with its current value
 kero config check             # report unknown keys and bad values, and agents.toml's
 ```
@@ -74,6 +74,7 @@ kero config check             # report unknown keys and bad values, and agents.t
 | `line-height`         | `1.22`  | A multiple of the font's                                                 |
 | `cell-width`          | `1`     | The width of cells, a multiple of the font's, from `0.8` to `2`; the text keeps its size |
 | `font-ligatures`      | `true`  | Join characters the way the font draws them                              |
+| `font-feature`        |         | The font's OpenType features, as in Ghostty: `ss01` turns one on, `-calt` turns one off, `cv05=2` picks an alternate; comma-separated or repeated, and applied after `font-ligatures` |
 | `font-thicken`        | `false` | A heavier stroke, as in Ghostty                                          |
 | `minimum-contrast`    | `3`     | The least contrast text keeps with its background, from `1` (none) to `21`, so that colors meant for a dark background stay readable on a light one, as in Ghostty |
 | `window-padding-color` | `extend` | What the padding around a terminal's text shows: `background`, the terminal's background; `extend`, the colors of the cells beside it, but for a row left at the background; or `extend-always`, theirs always, as in Ghostty. With `background`, a program's bottom bar stays one row tall |
@@ -97,6 +98,7 @@ values close together can look the same or differ by a pixel.
 | ------------------ | ------- | -------------------------------------------------------------- |
 | `command`          |         | The shell of new panes; empty for your login shell             |
 | `env`              |         | Added to every pane's environment as `NAME=value`; repeat it   |
+| `env-disabled`     |         | Retained `NAME=value` entries that are not added to panes; repeat it |
 | `scrollback-limit` | `4`     | The output each pane keeps, in megabytes; `0` for none         |
 | `image-storage-limit` | `64` | The most the images a pane's programs show take, in megabytes; `0` for no limit |
 
@@ -121,7 +123,7 @@ terminal, such as Powerlevel10k's, would leave a copy behind at each width.
 
 | Key              | Default | Description                                         |
 | ---------------- | ------- | --------------------------------------------------- |
-| `remote-control` | `true`  | Let `kero do` and `kero focus` drive the app        |
+| `remote-control` | `true`  | Let `kero do`, `kero focus` and `kero browser` drive the app |
 
 ## Hosts
 
@@ -151,7 +153,7 @@ Other machines whose sessions the app shows, and `kero -H` reaches. See [Remote 
 | `browser-block-ads`   | `true`                     | [Block ads and trackers](./panes.md#blocking-ads) in browser panes                  |
 | `browser-filter-list` | `easylist`, `easyprivacy`  | A filter list to block with. Repeat it for each list; leave it empty for none       |
 
-`browser-filter-list` takes the lists Kero offers by name, or the `https://` URL of any list in Adblock Plus syntax:
+`browser-filter-list` takes the lists Kero offers by name, or the `https://` or `http://` URL of any list in Adblock Plus syntax:
 
 | Name               | List                                                                |
 | ------------------ | ------------------------------------------------------------------- |

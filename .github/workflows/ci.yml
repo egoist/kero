@@ -34,6 +34,17 @@ jobs:
           sh -n scripts/build-server.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/install-server.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
 
+  windows-home-test:
+    name: Windows home guard
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test home guard
+        run: go test -p 2 ./internal/daemon -run '^TestChangeableRefusesTheHome$' -count=1 -timeout 5m
+
   # The server build, built and run on each of its platforms.
   server:
     name: Server
