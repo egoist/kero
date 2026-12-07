@@ -1207,7 +1207,11 @@ func (a *App) openLink(id, link string) bool {
 	if path == "" {
 		return false
 	}
-	if a.set.FileOpenTarget == "kero" && !isDir(path) {
+	dir, err := isDir(path)
+	if err != nil {
+		return false
+	}
+	if a.set.FileOpenTarget == "kero" && !dir {
 		s := a.sessionOfPane(id)
 		if s == nil {
 			s = a.session(id)
