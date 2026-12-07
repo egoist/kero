@@ -78,9 +78,10 @@ type Settings struct {
 	ScrollDiscrete  float32 `json:"scrollDiscrete"`
 
 	// Shell
-	Shell      string   `json:"shell"` // "" the account's login shell
-	Env        []string `json:"env"`   // "KEY=value", added to every pane's
-	Scrollback int      `json:"scrollback"`
+	Shell       string   `json:"shell"`       // "" the account's login shell
+	Env         []string `json:"env"`         // "KEY=value", added to every pane's
+	DisabledEnv []string `json:"disabledEnv"` // retained without adding to panes
+	Scrollback  int      `json:"scrollback"`
 	// ImageLimit is the most bytes the images a pane's programs show take,
 	// in megabytes; 0 for no limit.
 	ImageLimit int `json:"imageLimit"`
@@ -288,10 +289,11 @@ func Path() string { return ConfigPath() }
 func legacyPath() string { return filepath.Join(proto.Dir(), "settings.json") }
 
 var (
-	mu       sync.Mutex
-	cache    *Settings
-	mtime    int64
-	problems []string
+	mu            sync.Mutex
+	cache         *Settings
+	cacheProblems []string
+	mtime         int64
+	problems      []string
 )
 
 // Load returns the settings, the defaults where the file says nothing.
@@ -300,32 +302,54 @@ var (
 func Load() Settings {
 	mu.Lock()
 	defer mu.Unlock()
-	migrate()
+	if err := migrate(); err != nil {
+		// The file kero kept before its configuration is there, and it
+		// cannot be read. It is not one that says nothing: the settings
+		// as they were last read stand, and the failure is said. The
+		// file stays, so a later read can still take it.
+		problems = []string{err.Error()}
+		return lastRead()
+	}
 	st, err := os.Stat(Path())
 	if err != nil {
 		// No configuration is no news; one that is there but cannot be
 		// told of is said, as a file that cannot be read is below.
 		if os.IsNotExist(err) {
-			cache, problems = nil, nil
+			cache, cacheProblems, problems = nil, nil, nil
 		} else {
-			cache = nil
 			problems = []string{fmt.Sprintf("the configuration could not be read: %v", err)}
 		}
-		return Default()
+		return lastRead()
 	}
 	if cache != nil && st.ModTime().UnixNano() == mtime {
+		// The problems of the read the cache holds, not the ones a look
+		// that failed on the way here left: the trouble they named is
+		// over, though the file did not change under it.
+		problems = cacheProblems
 		return clone(*cache)
 	}
 	b, err := os.ReadFile(Path())
 	if err != nil {
-		// The file is there but cannot be read: the defaults stand in,
-		// and the failure is said, as the parse's problems are.
+		// The file is there but cannot be read: the settings as they
+		// were last read stand, and the failure is said, as the parse's
+		// problems are.
 		problems = []string{fmt.Sprintf("the configuration could not be read: %v", err)}
-		return Default()
+		return lastRead()
 	}
 	s, probs := parse(string(b))
-	cache, mtime, problems = &s, st.ModTime().UnixNano(), probs
+	cache, cacheProblems, mtime, problems = &s, probs, st.ModTime().UnixNano(), probs
 	return clone(s)
+}
+
+// lastRead returns the settings as they were last read, or the defaults
+// when there are none: a configuration that cannot be read is not a
+// configuration that says nothing, and a reader that could not read it
+// keeps what the user set.
+func lastRead() Settings {
+	if cache != nil {
+		return clone(*cache)
+	}
+	return Default()
 }
 
 // Problems returns what the file got wrong, as of the last Load: keys
@@ -338,14 +362,19 @@ func Problems() []string {
 }
 
 // migrate moves the settings of the JSON file kero kept before into the
-// configuration, once; mu is held.
-func migrate() {
+// configuration, once; mu is held. A legacy file that cannot be read or
+// whose settings cannot be written into the configuration is said and left
+// where it is, so a later start can try again.
+func migrate() error {
 	if _, err := os.Stat(Path()); err == nil {
-		return
+		return nil
 	}
 	b, err := os.ReadFile(legacyPath())
 	if err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("the settings kero kept before its configuration could not be read: %w", err)
 	}
 	// Then, the themes were "kero" for background's.
 	old := struct {
@@ -353,17 +382,22 @@ func migrate() {
 		Background string `json:"background"`
 	}{Settings: Default()}
 	old.LightTheme, old.DarkTheme = "kero", "kero"
-	if json.Unmarshal(b, &old) != nil {
-		return
+	if err := json.Unmarshal(b, &old); err != nil {
+		return fmt.Errorf("the settings kero kept before its configuration could not be read: %w", err)
 	}
 	s := old.Settings
 	if bg := keroThemeName(old.Background); bg != "" {
 		s.LightTheme, s.DarkTheme = keroTheme(s.LightTheme, bg), keroTheme(s.DarkTheme, bg)
 	}
 	s.normalize()
-	if write(s) == nil {
-		os.Rename(legacyPath(), legacyPath()+".migrated")
+	if err := write(s); err != nil {
+		// The legacy file is still the user's settings: use what it held
+		// for this process, and say why it could not be made current.
+		cache, cacheProblems = &s, nil
+		return fmt.Errorf("the settings kero kept before its configuration could not be migrated: %w", err)
 	}
+	os.Rename(legacyPath(), legacyPath()+".migrated")
+	return nil
 }
 
 // Save writes the settings into the configuration, keeping what the user
@@ -382,10 +416,10 @@ func Save(s Settings) error {
 	// and would not look again.
 	if b, err := os.ReadFile(Path()); err == nil {
 		c, probs := parse(string(b))
-		cache, problems = &c, probs
+		cache, cacheProblems, problems = &c, probs, probs
 	} else {
 		c := clone(s)
-		cache, problems = &c, nil
+		cache, cacheProblems, problems = &c, nil, nil
 	}
 	if st, err := os.Stat(Path()); err == nil {
 		mtime = st.ModTime().UnixNano()
@@ -402,6 +436,12 @@ func write(s Settings) error {
 	if err != nil && !os.IsNotExist(err) {
 		// A configuration that cannot be read is not replaced with what
 		// it never held: the user's own lines would be lost.
+		return err
+	}
+	// A value the file cannot hold is said, and nothing is written: the
+	// file would be two lines where one was asked for, and the second
+	// one a setting of its own.
+	if err := checkWritable(s); err != nil {
 		return err
 	}
 	data := format(s, string(old))
@@ -465,6 +505,7 @@ func (s Settings) ImageLimitBytes() int64 {
 
 func clone(s Settings) Settings {
 	s.Env = append([]string(nil), s.Env...)
+	s.DisabledEnv = slices.Clone(s.DisabledEnv)
 	s.FontFeatures = slices.Clone(s.FontFeatures)
 	s.AdLists = slices.Clone(s.AdLists)
 	s.Hosts = slices.Clone(s.Hosts)

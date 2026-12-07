@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"kero/internal/client"
 )
 
 func testHook(t *testing.T, settings string) agentHook {
@@ -276,5 +278,30 @@ func TestMain(m *testing.M) {
 		fmt.Println("hook ran:", strings.Join(os.Args[1:], " "))
 		os.Exit(0)
 	}
+	// A test binary is not a kerod. A command that finds none running
+	// starts one (client.StartDaemon) as this executable, with __kerod,
+	// and this one would run the tests again — each of which could start
+	// another, until the machine has no processes left to give. None of
+	// the tests wants a kerod started for it: those that reach one use a
+	// fake. Point the start at a program that cannot run, and refuse
+	// __kerod should anything start this binary anyway.
+	client.Exe = filepath.Join(os.TempDir(), fmt.Sprintf("kero-test-%d-is-not-kerod", os.Getpid()))
+	if len(os.Args) > 1 && os.Args[1] == "__kerod" {
+		fmt.Fprintln(os.Stderr, "the kero tests are not a kerod")
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
+}
+
+// A test binary is no kerod: started as one, it would run the tests
+// again, and each of those could start another. TestMain points
+// client.Exe away from it; this keeps it so.
+func TestATestBinaryIsNotKerod(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.Exe == "" || client.Exe == exe {
+		t.Fatalf("a kerod that is not running would start %q, this test binary", client.Exe)
+	}
 }

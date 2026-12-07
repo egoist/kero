@@ -906,6 +906,18 @@ func (msgs Messages) ToastPasteImageUnsupported(format string) string {
 	return Catalog.Format(msgs.locale, "toastPasteImageUnsupported", map[string]any{"format": format})
 }
 
+// ToastPasteReadFailed says "Couldn’t paste {name}: {error}"
+// in the language the app shows.
+func ToastPasteReadFailed(name string, error string) string {
+	return In(i18n.Locale()).ToastPasteReadFailed(name, error)
+}
+
+// ToastPasteReadFailed says "Couldn’t paste {name}: {error}"
+// in the language of msgs.
+func (msgs Messages) ToastPasteReadFailed(name string, error string) string {
+	return Catalog.Format(msgs.locale, "toastPasteReadFailed", map[string]any{"name": name, "error": error})
+}
+
 // ToastConfigProblems says "{count, plural, one {Your config has # problem: see Settings › Advanced} other {Your config has # problems: see Set…"
 // in the language the app shows.
 func ToastConfigProblems(count int) string { return In(i18n.Locale()).ToastConfigProblems(count) }
@@ -924,6 +936,16 @@ func ToastNothingNeedsYou() string { return In(i18n.Locale()).ToastNothingNeedsY
 // in the language of msgs.
 func (msgs Messages) ToastNothingNeedsYou() string {
 	return Catalog.Format(msgs.locale, "toastNothingNeedsYou", nil)
+}
+
+// ToastBackupFailed says "Couldn’t back up your unsaved edits: {error}"
+// in the language the app shows.
+func ToastBackupFailed(error string) string { return In(i18n.Locale()).ToastBackupFailed(error) }
+
+// ToastBackupFailed says "Couldn’t back up your unsaved edits: {error}"
+// in the language of msgs.
+func (msgs Messages) ToastBackupFailed(error string) string {
+	return Catalog.Format(msgs.locale, "toastBackupFailed", map[string]any{"error": error})
 }
 
 // CliInstallFailed says "Couldn’t install the command line tool"
@@ -3930,6 +3952,16 @@ func SetSkillMissing() string { return In(i18n.Locale()).SetSkillMissing() }
 // in the language of msgs.
 func (msgs Messages) SetSkillMissing() string {
 	return Catalog.Format(msgs.locale, "setSkillMissing", nil)
+}
+
+// SetSkillUnreadable says "Cannot be read"
+// in the language the app shows.
+func SetSkillUnreadable() string { return In(i18n.Locale()).SetSkillUnreadable() }
+
+// SetSkillUnreadable says "Cannot be read"
+// in the language of msgs.
+func (msgs Messages) SetSkillUnreadable() string {
+	return Catalog.Format(msgs.locale, "setSkillUnreadable", nil)
 }
 
 // SetProgramStatus says "Program status"

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +48,51 @@ func TestFailedHistorySaveKeepsIt(t *testing.T) {
 	p.mu.Unlock()
 	if dirty {
 		t.Error("the history was saved and the pane is still dirty")
+	}
+}
+
+// A history that cannot be taken away when its pane closes is said: the
+// pane is gone, nothing will try again, and the file would stay without
+// a word.
+func TestHistoryThatCannotBeRemovedIsSaid(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root takes a file from a folder that cannot be written")
+	}
+	var logs bytes.Buffer
+	d := testDaemon(t)
+	d.log = log.New(&logs, "", 0)
+	p, err := newPane(d, "s1", proto.Pane{ID: "a", Status: proto.Idle, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.term.Close() })
+	d.panes["a"] = p
+	p.show("hello")
+	if err := os.MkdirAll(filepath.Join(d.dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.saveHistories(false)
+	if _, err := os.Stat(d.historyPath("a")); err != nil {
+		t.Fatal(err)
+	}
+	// The folder the histories are kept in takes no file away.
+	sessions := filepath.Join(d.dir, "sessions")
+	if err := os.Chmod(sessions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(sessions, 0o700) })
+	raw, err := json.Marshal(proto.IDParams{ID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.call(nil, "pane.close", raw); err != nil {
+		t.Fatalf("pane.close: %v", err)
+	}
+	if _, err := os.Stat(d.historyPath("a")); err != nil {
+		t.Errorf("the history was taken away after all: %v", err)
+	}
+	if !strings.Contains(logs.String(), "the history of a") {
+		t.Errorf("a history that could not be removed was not said: %q", logs.String())
 	}
 }
 
@@ -143,5 +190,39 @@ func TestSavesDoNotOverlap(t *testing.T) {
 	wg.Wait()
 	if overlapped > 0 {
 		t.Errorf("%d saves ran at once", overlapped)
+	}
+}
+
+// A state that is there but cannot be read is not written over: the
+// rename of a write needs only the folder's permission, and the file it
+// replaces is the only copy of what the user had — the sessions they
+// could have taken back with a chmod are gone for good instead.
+func TestUnreadableStateIsKept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permissions are Unix's")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file with no read permission")
+	}
+	d := testDaemon(t)
+	var buf bytes.Buffer
+	d.log = log.New(&buf, "", 0)
+	old := []byte(`{"version":2,"sessions":[{"id":"kept"}]}`)
+	if err := os.WriteFile(d.statePath(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// It is there, and it cannot be read.
+	if err := os.Chmod(d.statePath(), 0); err != nil {
+		t.Fatal(err)
+	}
+	d.saveState()
+	if !strings.Contains(buf.String(), "state") {
+		t.Fatalf("the kept state was not said: %q", buf.String())
+	}
+	if err := os.Chmod(d.statePath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(d.statePath()); string(b) != string(old) {
+		t.Fatalf("the state was written over: %q", b)
 	}
 }

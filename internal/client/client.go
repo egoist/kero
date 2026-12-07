@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -27,6 +28,17 @@ import (
 // as after kero was updated: it has to be restarted.
 var ErrVersion = errors.New("kerod is of another version")
 
+// ErrNotRunning is returned when a dial found no kerod to talk to: its
+// socket is not there, or nothing listens on it. A kerod that answered
+// the dial but cannot be asked — the handshake failed — is a failure to
+// say, and answers differently.
+var ErrNotRunning = errors.New("kerod is not running")
+
+// ErrNotAsked is returned when a socket is there but could not be asked:
+// another user's kerod, or one whose folder the user may not look into.
+// It is not ErrNotRunning: kerod is there.
+var ErrNotAsked = errors.New("kerod cannot be asked")
+
 // Dialer opens connections to a kerod: this machine's, through its socket
 // (Local), or a host's, as streams of a remote connection (remote.Conn).
 type Dialer interface {
@@ -46,7 +58,10 @@ func dial(noStart bool) (net.Conn, error) {
 		return conn, nil
 	}
 	if noStart {
-		return nil, fmt.Errorf("kerod is not running: %w", err)
+		if errors.Is(err, os.ErrNotExist) || dialRefused(err) {
+			return nil, fmt.Errorf("%w: %w", ErrNotRunning, err)
+		}
+		return nil, fmt.Errorf("connecting to kerod: %w", err)
 	}
 	if err := StartDaemon(); err != nil {
 		return nil, err
@@ -77,7 +92,15 @@ func StartDaemon() error {
 	// manager starts the service's for, again and again. But Task
 	// Scheduler's, which starts none while no one is logged on to the
 	// machine, and never again: a kerod of its own then.
-	if service.Installed() {
+	installed, err := service.CheckInstalled()
+	if err != nil {
+		// A service that cannot be asked is treated as none: a kerod of
+		// the app's own still starts, which the daemon lock keeps apart
+		// from the service's, should one be running after all. Why the
+		// check failed is said, in the log.
+		log.Printf("checking kerod's service: %v", err)
+	}
+	if installed {
 		err := service.Start()
 		if err == nil {
 			return nil
@@ -144,15 +167,29 @@ func handshake(conn net.Conn, hello proto.Hello) (proto.Welcome, *bufio.Reader, 
 }
 
 // DaemonPID returns the pid of the daemon running, whatever its version,
-// or 0.
-func DaemonPID() int {
+// and 0 when no daemon answers the socket. An error says that the socket
+// is there but could not be asked (ErrNotAsked), or that it answered but
+// no hello came: a daemon is there, and it did not say hello.
+func DaemonPID() (int, error) {
 	conn, err := dial(true)
 	if err != nil {
-		return 0
+		if errors.Is(err, ErrNotRunning) {
+			// No daemon answers the socket: it is not there, or nothing
+			// listens on it.
+			return 0, nil
+		}
+		// The socket is there, but it could not be asked: another user's
+		// kerod, or one whose folder the user may not look into.
+		return 0, fmt.Errorf("%w: %w", ErrNotAsked, err)
 	}
 	defer conn.Close()
-	w, _, _ := handshake(conn, proto.Hello{Kind: "control"})
-	return w.PID
+	w, _, err := handshake(conn, proto.Hello{Kind: "control"})
+	if err != nil && w.PID == 0 {
+		// The socket was answered, but no hello came: the daemon is
+		// there, and it did not say hello.
+		return 0, err
+	}
+	return w.PID, nil
 }
 
 // Client is a control connection.

@@ -23,6 +23,27 @@ func procName(pid int) string {
 	return string(b)
 }
 
+// szomb is the state of a process that ended and is not yet reaped, from
+// Darwin's sys/proc.h, whose state constants x/sys/unix does not export.
+const szomb = 5
+
+// procState returns the state of a process, 0 when the process is gone
+// or cannot be read.
+func procState(pid int) int8 {
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil {
+		return 0
+	}
+	return kp.Proc.P_stat
+}
+
+// procLive reports whether pid is a process that runs: the system lists
+// it and it is not a zombie waiting to be reaped.
+func procLive(pid int) bool {
+	s := procState(pid)
+	return s != 0 && s != szomb
+}
+
 // procArgs returns the arguments a process was started with.
 func procArgs(pid int) []string {
 	buf, err := unix.SysctlRaw("kern.procargs2", pid)

@@ -35,7 +35,15 @@ On Windows and Linux, <kbd>Ctrl</kbd> with a letter belongs to the shell (<kbd>C
 | Close                       | <kbd>⌘</kbd> <kbd>W</kbd>              | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>W</kbd> | `pane.close`        |
 | Close Session               | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>W</kbd> | –                                             | `session.close`     |
 
-<kbd>⌘</kbd> <kbd>1</kbd>–<kbd>9</kbd> (<kbd>Ctrl</kbd> <kbd>1</kbd>–<kbd>9</kbd> on Windows and Linux) go to the sidebar's sessions, and <kbd>Ctrl</kbd> <kbd>Tab</kbd> to the next one.
+<kbd>⌘</kbd> <kbd>1</kbd>–<kbd>9</kbd> (<kbd>Ctrl</kbd> <kbd>1</kbd>–<kbd>9</kbd> on Windows and Linux) go to the sidebar's sessions, <kbd>Ctrl</kbd> <kbd>Tab</kbd> to the next one and <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> to the previous one.
+
+## Edit
+
+| Action        | macOS                     | Windows & Linux                               | Action id        |
+| ------------- | ------------------------- | --------------------------------------------- | ---------------- |
+| Find…         | <kbd>⌘</kbd> <kbd>F</kbd> | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd> | `find.open`      |
+| Find Next     | <kbd>⌘</kbd> <kbd>G</kbd> | –                                             | `find.next`      |
+| Find Previous | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd> | –                                 | `find.previous`  |
 
 ## Pane
 
@@ -76,5 +84,7 @@ keybind = ctrl+`=quickTerminal.toggle
 ```
 
 It shows a session of its own, named Quick Terminal, which keeps running while it's hidden and after you quit Kero, and which the sidebar lists with the others. When its shell exits, the next press starts a new one. **View › Quick Terminal** and the menu bar icon's menu open it too, and `kero do quickTerminal.toggle` toggles it from a script.
+
+While the quick terminal has focus, main-window actions such as creating sessions, splitting panes, opening browser panes, switching sessions and searching are unavailable in menus and shortcuts. Close and Close Session hide the quick terminal without ending its shell. Settings, text size, theme, and terminal copy and paste remain available. This does not change actions issued through `kero do`.
 
 On Wayland, the desktop binds the shortcut through the XDG desktop portal and may ask you to confirm it; desktops without the portal's global shortcuts can bind `kero do quickTerminal.toggle` to a key in their own keyboard settings.

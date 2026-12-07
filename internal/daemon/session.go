@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -37,6 +38,9 @@ type pane struct {
 	// (OnTitle, OnNotify) run within Feed, with mu held.
 	mu   sync.Mutex
 	info proto.Pane
+	// restartMu keeps a failed restart from restoring state over another
+	// restart's new shell. It does not hold up a pane's close.
+	restartMu sync.Mutex
 	// cellW and cellH are the size of a cell in pixels on the client
 	// that last resized the pane, 0 until one did.
 	cellW, cellH int
@@ -73,9 +77,13 @@ type pane struct {
 	awaiting bool
 	// ended tells that the command ended, but its shell did not tell its
 	// status: the marker said it ended, and not how.
-	ended   bool
-	closed  bool
-	changed chan struct{} // closed and replaced on every status change
+	ended  bool
+	closed bool
+	// removing is set when a normal exit has claimed the pane for removal.
+	// It closes the window where a restart could install a new shell before
+	// the old exit removes the pane.
+	removing bool
+	changed  chan struct{} // closed and replaced on every status change
 	// framing tells that frames for the clients are due, after output.
 	framing bool
 }
@@ -160,8 +168,29 @@ func (s *pane) start(command []string, env []string) error {
 		env = append(env[:len(env):len(env)], zshEnv(zdot)...)
 	}
 	dir := s.info.Dir
-	if st, err := os.Stat(dir); dir == "" || err != nil || !st.IsDir() {
+	if dir == "" {
 		dir = proto.Home()
+	} else {
+		st, err := os.Stat(dir)
+		switch {
+		case err != nil && !os.IsNotExist(err):
+			// It is there but cannot be looked into — no permission, a
+			// parent of a kind that is no folder — which is not "no
+			// directory": the look says what it is, and a shell in the
+			// home directory would run the user's commands in the
+			// wrong place.
+			return err
+		case err == nil && !st.IsDir():
+			// A file sits where the directory was: something is there,
+			// and it is no folder, which is not "no directory" — a shell
+			// in the home directory would run the user's commands in the
+			// wrong place.
+			return fmt.Errorf("no directory %s", dir)
+		case err != nil:
+			// The directory is gone: the pane starts in the home
+			// directory, as it did before.
+			dir = proto.Home()
+		}
 	}
 	proc, err := startPTY(ptyOptions{
 		Path: shell, Args: args, Dir: dir,
@@ -175,6 +204,19 @@ func (s *pane) start(command []string, env []string) error {
 		return err
 	}
 	s.mu.Lock()
+	// The pane may have closed, or another start may have installed its
+	// shell, while this one was being made: a shell started now would be
+	// one nobody can see, reach or end, so it is let go of instead.
+	if s.closed {
+		s.mu.Unlock()
+		proc.Close()
+		return fmt.Errorf("session %s is closed", s.info.ID)
+	}
+	if s.proc != nil {
+		s.mu.Unlock()
+		proc.Close()
+		return fmt.Errorf("session %s is running", s.info.ID)
+	}
 	s.proc = proc
 	s.shellPID = proc.PID()
 	s.info.PID = s.shellPID
@@ -465,8 +507,13 @@ func (s *pane) screen() string {
 	return strings.Join(lines[max(0, len(lines)-s.info.Rows):], "\n") + "\n"
 }
 
+// errNoShell: the pane's shell ended, so input to it goes nowhere — a
+// pane that exited stays until the user closes or restarts it, and
+// typing into it is no failure, only nothing to write to.
+var errNoShell = errors.New("the pane's shell has ended")
+
 // input writes what the user typed to the program.
-func (s *pane) input(p []byte) {
+func (s *pane) input(p []byte) error {
 	s.mu.Lock()
 	proc := s.proc
 	changed := false
@@ -485,12 +532,17 @@ func (s *pane) input(p []byte) {
 		changed = true
 	}
 	s.mu.Unlock()
-	if proc != nil {
-		proc.Write(p)
+	if proc == nil {
+		if changed {
+			s.d.changed()
+		}
+		return errNoShell
 	}
+	_, err := proc.Write(p)
 	if changed {
 		s.d.changed()
 	}
+	return err
 }
 
 // setPage keeps the page a browser pane shows, as the app told it.
@@ -720,6 +772,7 @@ func (s *pane) exited(proc *ptyProc) {
 	s.info.ExitCode = code
 	s.info.Process, s.info.Agent, s.info.Runtime, s.info.PID = "", "", "", 0
 	if code == 0 {
+		s.removing = true
 		s.mu.Unlock()
 		s.d.removePane(s.info.ID)
 		return
@@ -735,20 +788,37 @@ func (s *pane) exited(proc *ptyProc) {
 	s.d.changed()
 }
 
-// restart starts a shell again in a session that exited.
+// restart starts a shell again in a session that exited. The pane says
+// it restarted as the restart is asked for — the new shell's own first
+// bytes would land after the banner otherwise — and a restart that
+// failed puts the exit it ended on back and says why.
 func (s *pane) restart() error {
+	s.restartMu.Lock()
+	defer s.restartMu.Unlock()
 	s.mu.Lock()
+	if s.closed || s.removing {
+		s.mu.Unlock()
+		return fmt.Errorf("session %s is closed", s.info.ID)
+	}
 	if s.proc != nil || s.term == nil {
 		s.mu.Unlock()
 		return fmt.Errorf("session %s is running", s.info.ID)
 	}
-	banner := "\r\n\x1b[0;2m[Restarted]\x1b[0m\r\n"
-	s.term.Feed([]byte(banner))
+	was := s.info
+	s.term.Feed([]byte("\r\n\x1b[0;2m[Restarted]\x1b[0m\r\n"))
 	s.frame()
 	s.setStatus(proto.Idle)
 	s.info.Unread, s.info.Message, s.info.ExitCode = false, "", 0
 	s.mu.Unlock()
 	if err := s.start(nil, nil); err != nil {
+		s.mu.Lock()
+		s.setStatus(was.Status)
+		s.info.Since = was.Since
+		s.info.Unread, s.info.Message, s.info.ExitCode = was.Unread, was.Message, was.ExitCode
+		s.term.Feed([]byte("\r\n\x1b[0;2m[Restart failed: " + err.Error() + "]\x1b[0m\r\n"))
+		s.frame()
+		s.mu.Unlock()
+		s.d.changed()
 		return err
 	}
 	s.d.changed()

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,18 +44,23 @@ Usage:
       -d, --dir <dir>             start it there (default: here)
       -f, --focus                 show it in the app
       -w, --wait                  wait for cmd to end, exit with its status
+      -t, --timeout <dur>         how long to wait, with --wait
       -u, --url <url>             a browser showing url, not a shell
       --worktree <branch>         in a git worktree of its own, on a new
                                   branch from the default branch
       --base <ref>                the branch to start it from instead
+      --json                      print the session as JSON
   kero split [target] [options] [-- cmd…]
                                 start a pane beside a pane, printing its id
       --right (default), --down, --left, --up
       -r, --ratio <0..1>          the new pane's share (default 0.5)
       -d, --dir <dir>             start it there (default: the pane's)
+      -f, --focus                 show it in the app
       -w, --wait                  wait for cmd to end, exit with its status
+      -t, --timeout <dur>         how long to wait, with --wait
       -u, --url <url>             a browser showing url, not a shell, as
                                   a dev server's page: localhost:3000
+      --json                      print the session as JSON
   kero send <target> <text…>    type text into a pane
       -e                          interpret \n \r \t \e \xHH escapes
       --enter                     press Enter after it
@@ -70,6 +76,7 @@ Usage:
                                 reaches one of the statuses), print it
       -x, --exit                  instead wait for the command it started
                                   with to end, exit with its status
+      --json                      print the pane as JSON
   kero events [target] [-p project] [--for statuses] [--json]
                                 print what happens as it does, a line an
                                 event: panes changing status, sessions
@@ -116,7 +123,7 @@ Usage:
   kero history [query] [-p project] [-n count] [--json]
                                 the agents' conversations panes ran, the
                                 last to run first, to resume
-  kero resume <conversation> [-f]
+  kero resume <conversation> [-f] [--json]
                                 start a session resuming a conversation
                                 (its id, a prefix of it, or its name), or
                                 show the one running it, printing its id
@@ -132,13 +139,15 @@ Usage:
   kero report <state> [message] [--kind k] [--progress n] [--app a] [--id i]
                                 report this program's status (OSC 7501):
                                 idle, working, done, blocked, error, clear
+                                (--kind is of a blocked report; --progress
+                                is 0-100, of a working or blocked one)
   kero do <action> [key=value…]  run an action of the app, as its menus do
                                 (needs Remote Control, in Settings › Agents)
   kero actions                  list the actions kero do runs
   kero config path|show|edit|check
                                 the configuration file: where it is, every
                                 key with its value (--defaults: as kero
-                                comes), open it in $EDITOR, check it
+                                comes), open it in $VISUAL or $EDITOR, check it
   kero projects [--json]        list projects, in the sidebar's order
   kero projects move <project> <position|top|bottom|up|down>
                                 move a project in that order (1 is the
@@ -146,7 +155,7 @@ Usage:
   kero skill setup|status|show|remove
                                 teach coding agents to use kero
   kero clients [--json]         list who is connected to kerod
-  kero hosts [ls]               the other machines Kero reaches
+  kero hosts [ls] [--json]      the other machines Kero reaches
   kero hosts add <name> <address> [--remote-control]
                                 save one: [user@]host or ssh://… over SSH,
                                 wsl://distro, http(s)://… for a listener
@@ -158,7 +167,8 @@ Usage:
                                 run kerod in the foreground, never idle,
                                 as a service does
   kero daemon install-service|uninstall-service
-                                run kerod with the machine (systemd, launchd)
+                                run kerod with the machine (systemd, launchd,
+                                Task Scheduler)
   kero daemon update [version]  update the server build of Kero
 
 Global options:
@@ -425,7 +435,14 @@ func run(args []string, host string) error {
 		// Here, unless the session is of another machine, whose kerod
 		// then starts it in the project's directory, or the home.
 		if dir == "" && f.vals["project"] == "" && host == "" {
-			dir, _ = os.Getwd()
+			var err error
+			dir, err = os.Getwd()
+			if err != nil {
+				// The directory the command ran from is gone: starting
+				// the session in the home instead would put it somewhere
+				// the user did not pick, with no word about it.
+				return fmt.Errorf("the current directory could not be read: %w", err)
+			}
 		}
 		var s proto.Session
 		if err := c.Call("create", proto.CreateParams{
@@ -461,11 +478,17 @@ func run(args []string, host string) error {
 		if err != nil {
 			return err
 		}
-		dir := "right"
-		for _, d := range []string{"down", "left", "up"} {
+		dir := ""
+		for _, d := range []string{"right", "down", "left", "up"} {
 			if f.set[d] {
+				if dir != "" {
+					return usageErr("kero split: one of --right, --down, --left or --up, not several")
+				}
 				dir = d
 			}
+		}
+		if dir == "" {
+			dir = "right" // the split's own answer
 		}
 		ratio, err := parseRatio(f.vals["ratio"])
 		if err != nil {
@@ -479,12 +502,16 @@ func run(args []string, host string) error {
 			return usageErr("kero split --url shows a page, and runs no command")
 		}
 		var s proto.Session
-		if err := c.Call("split", proto.CreateParams{Split: t.ref(), Direction: dir, Ratio: ratio,
+		if err := c.Call("split", proto.CreateParams{Split: t.ref(), Direction: dir, Ratio: ratio, KeepFocus: !f.set["focus"],
 			Dir: f.vals["dir"], Command: command, URL: f.vals["url"]}, &s); err != nil {
 			return err
 		}
+		pane := s.CreatedPane
+		if pane == "" {
+			pane = s.Focus
+		}
 		if f.set["focus"] {
-			if err := c.Call("select", proto.FocusParams{Session: s.ID, Pane: s.Focus}, nil); err != nil {
+			if err := c.Call("select", proto.FocusParams{Session: s.ID, Pane: pane}, nil); err != nil {
 				return err
 			}
 		}
@@ -493,10 +520,10 @@ func run(args []string, host string) error {
 				return err
 			}
 		} else {
-			fmt.Println(s.Focus)
+			fmt.Println(pane)
 		}
 		if f.set["wait"] {
-			return waitExit(c, s.Focus, f.vals["timeout"])
+			return waitExit(c, pane, f.vals["timeout"])
 		}
 		return nil
 
@@ -809,13 +836,22 @@ func run(args []string, host string) error {
 			return err
 		}
 		remove := f.set["remove"]
+		// A restart starts the pane's shell again, and keeps everything
+		// else: it takes none of a close's flags, which it would answer
+		// with while doing nothing about them.
+		if cmd == "restart" {
+			if remove {
+				return usageErr("--remove-worktree is close's")
+			}
+			if f.set["force"] {
+				return usageErr("--force is close's")
+			}
+			return c.Call("restart", proto.IDParams{ID: t.ref()}, nil)
+		}
 		if remove && t.s.Worktree == nil {
 			return fmt.Errorf("session %s has no worktree of its own", t.s.ID)
 		}
-		switch {
-		case cmd == "restart":
-			return c.Call("restart", proto.IDParams{ID: t.ref()}, nil)
-		case t.pane != "" && len(t.s.Panes) > 1 && !remove:
+		if t.pane != "" && len(t.s.Panes) > 1 && !remove {
 			return c.Call("pane.close", proto.IDParams{ID: t.pane}, nil)
 		}
 		return c.Call("close", proto.CloseParams{ID: t.s.ID, RemoveWorktree: remove, Force: f.set["force"]}, nil)
@@ -1026,6 +1062,14 @@ func notifyTarget(st proto.State, f *flags) (target, string, error) {
 	return t, body, err
 }
 
+func installedServiceForControl() (bool, error) {
+	installed, err := service.CheckInstalled()
+	if err != nil {
+		return false, fmt.Errorf("checking kerod's service: %w", err)
+	}
+	return installed, nil
+}
+
 func daemonCmd(args []string, host string) error {
 	sub := "status"
 	if len(args) > 0 {
@@ -1044,8 +1088,12 @@ func daemonCmd(args []string, host string) error {
 			// host's does: a script sees the same exit status either way.
 			if errors.Is(err, client.ErrVersion) {
 				fmt.Println("kerod is running, of another version: `kero daemon restart` runs this one")
-			} else {
+			} else if errors.Is(err, client.ErrNotRunning) {
 				fmt.Println("kerod is not running")
+			} else {
+				// A dial or handshake can fail without establishing whether
+				// kerod is running. Say the failure rather than its absence.
+				fmt.Printf("kerod cannot be asked: %v\n", err)
 			}
 			connErr = exitStatus(4)
 		} else {
@@ -1079,7 +1127,9 @@ func daemonCmd(args []string, host string) error {
 	case "stop", "restart":
 		// The service's manager stops and restarts it, but Task
 		// Scheduler, whose kerod stops as any, and starts with the task.
-		if service.Installed() {
+		if installed, err := installedServiceForControl(); err != nil {
+			return err
+		} else if installed {
 			var err error
 			if sub == "stop" {
 				err = service.Stop()
@@ -1250,7 +1300,19 @@ func remoteDaemonCmd(sub string, args []string, host string) error {
 // StopDaemon stops the running daemon, which saves its sessions to start
 // them again, whatever its version.
 func StopDaemon() error {
-	pid := client.DaemonPID()
+	pid, err := client.DaemonPID()
+	if err != nil {
+		if errors.Is(err, client.ErrNotAsked) {
+			// The socket is there, but it could not be asked: another
+			// user's kerod, or one whose folder the user may not look
+			// into. It is there, so saying it stopped would be a lie.
+			return err
+		}
+		// The socket answered, but no hello came: a daemon is there, and
+		// it did not say hello — its pid is unknown, so it cannot be
+		// stopped, and saying it stopped would be a lie.
+		return fmt.Errorf("kerod did not say hello: %w", err)
+	}
 	if pid == 0 {
 		return nil
 	}
@@ -1261,11 +1323,23 @@ func StopDaemon() error {
 	if client.Interrupt(p) != nil {
 		p.Kill()
 	}
+	var lastErr error
 	for range 100 {
-		if client.DaemonPID() == 0 {
+		pid, err := client.DaemonPID()
+		if err == nil && pid == 0 {
 			return nil
 		}
+		if err != nil {
+			// It still answers, and it did not say hello: a kerod that is
+			// shutting down can still accept and close. Keep waiting for
+			// the socket to go quiet, and say the last trouble if it never
+			// does.
+			lastErr = err
+		}
 		time.Sleep(30 * time.Millisecond)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("kerod did not stop: %w", lastErr)
 	}
 	return errors.New("kerod did not stop")
 }
@@ -1499,6 +1573,59 @@ func parseProgress(s string) (int, error) {
 	return n, nil
 }
 
+// reportNameRe is a segment of a report's id, and its app's name, as
+// kerod reads them (internal/daemon/osc.go): at most 32 letters, digits
+// and . _ + -.
+var reportNameRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,32}$`)
+
+// reportValues checks a report's values by the rule kerod reads them with
+// (internal/daemon/osc.go). A value that breaks the rule is dropped
+// there: an id loses the whole report with it, and a kind, an app or a
+// progress of the wrong state loses only its own value — and the report
+// says less than the program meant, with nothing said where it was
+// written.
+func reportValues(state string, vals map[string]string) error {
+	if p := vals["progress"]; p != "" {
+		if _, err := parseProgress(p); err != nil {
+			return err
+		}
+		// A progress is of the work a report is of, and kerod reads one
+		// only where there is work to be part way through.
+		if state != "working" && state != "blocked" {
+			return usageErr("kero report --progress is of a report that is working or blocked, not one that is %s", state)
+		}
+	}
+	if k := vals["kind"]; k != "" {
+		switch k {
+		case "permission", "question", "auth":
+		default:
+			return usageErr("kero report --kind takes permission, question or auth, not %q", k)
+		}
+		// A kind is what the program waits for, and it waits only when it
+		// is blocked.
+		if state != "blocked" {
+			return usageErr("kero report --kind is of a report that is blocked, not one that is %s", state)
+		}
+	}
+	if id := vals["id"]; id != "" {
+		// kerod splits the id on "/" and keeps eight segments of at most
+		// 32 each, 128 in all: an id past that is not read as a shorter
+		// one, the whole report is dropped.
+		if len(id) > 128 || strings.Count(id, "/") > 7 {
+			return usageErr("kero report --id takes up to 8 segments and 128 characters, not %q", id)
+		}
+		for _, seg := range strings.Split(id, "/") {
+			if !reportNameRe.MatchString(seg) {
+				return usageErr("kero report --id takes segments of at most 32 letters, digits and . _ + -, not %q", id)
+			}
+		}
+	}
+	if app := vals["app"]; app != "" && !reportNameRe.MatchString(app) {
+		return usageErr("kero report --app takes at most 32 letters, digits and . _ + -, not %q", app)
+	}
+	return nil
+}
+
 func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -1576,7 +1703,7 @@ func report(args []string) error {
 	if !slices.Contains([]string{"idle", "working", "done", "blocked", "error", "clear"}, state) {
 		return usageErr("unknown state %q", state)
 	}
-	if _, err := parseProgress(f.vals["progress"]); err != nil {
+	if err := reportValues(state, f.vals); err != nil {
 		return err
 	}
 	pairs := []string{"state=" + state}

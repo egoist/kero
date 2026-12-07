@@ -42,6 +42,10 @@ type repoStatus struct {
 	info  *proto.GitInfo // replaced whole on a change, never changed
 	stamp string
 	at    time.Time
+	// failed is true of a status ask that did not answer: it backs off
+	// the next ask to gitWorkingStep, as a stamp that does not move would
+	// otherwise ask again every second.
+	failed bool
 	// slow counts the refreshes in a row that ran out of time, past two
 	// of which only a poke refreshes it: a huge repository, or one on a
 	// network's disk.
@@ -165,7 +169,11 @@ func (g *gitFollow) look(now time.Time) {
 			branch = rs.info.Branch
 		}
 		stamp := rs.repo.Stamp(branch)
-		due := rs.info == nil || u.poked || stamp != rs.stamp ||
+		// A stamp that does not move is asked of again only after a step:
+		// a failed ask left it where it was, and asking it every second
+		// would run git status of a broken repository forever.
+		due := rs.info == nil || u.poked ||
+			stamp != rs.stamp && (!rs.failed || now.Sub(rs.at) >= gitWorkingStep) ||
 			u.working && now.Sub(rs.at) >= gitWorkingStep || now.Sub(rs.at) >= gitIdleStep
 		if !due || rs.slow >= 2 && !u.poked {
 			continue
@@ -207,6 +215,13 @@ func (g *gitFollow) repoOf(dir string, now time.Time, again bool) git.Repo {
 	defer cancel()
 	r, err := git.Open(ctx, dir)
 	if err != nil {
+		// A directory no worktree holds is the common case — a pane in a
+		// plain folder — and is no failure; a git that cannot be read is,
+		// and the pane's worktree would never be followed, with no word
+		// why: said once per asking, as the status's own failures are.
+		if !git.NoWorktree(err) {
+			g.d.log.Printf("git of %s: %v", dir, err)
+		}
 		r = git.Repo{}
 	}
 	g.mu.Lock()
@@ -218,19 +233,31 @@ func (g *gitFollow) repoOf(dir string, now time.Time, again bool) git.Repo {
 	return r
 }
 
-// refresh finds a worktree's status anew.
+// refresh finds a worktree's status anew. The try counts — a worktree's
+// status is not asked again the next second because one ask failed — but
+// the stamp is the one a status answered for: a failed ask took none, or
+// the last good numbers would stand as the worktree's own.
 func (g *gitFollow) refresh(rs *repoStatus, stamp string, now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	st, err := rs.repo.Status(ctx)
-	rs.at, rs.stamp = now, stamp
+	rs.at = now
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		rs.failed = true
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
 			rs.slow++
 			g.d.log.Printf("git status of %s took over %v", rs.repo.Root, gitTimeout)
+		case !git.NoWorktree(err):
+			// A worktree that is there but cannot be read is a failure to
+			// say, as finding it is: the pane keeps the numbers it last
+			// showed, and nothing would say why they never move again.
+			g.d.log.Printf("git status of %s: %v", rs.repo.Root, err)
 		}
 		return
 	}
+	rs.stamp = stamp
+	rs.failed = false
 	rs.slow = 0
 	info := &proto.GitInfo{
 		Root: rs.repo.Root, Branch: st.Branch, Head: st.Head, Upstream: st.Upstream,
@@ -257,6 +284,12 @@ func (g *gitFollow) snapshot(p *pane, dir string, at time.Time) {
 	defer cancel()
 	r, err := git.Open(ctx, dir)
 	if err != nil {
+		// The same split as repoOf's: a directory no worktree holds is
+		// no failure to say; a git that cannot be read is, and the
+		// turn's changes would show as none, with no word why.
+		if !git.NoWorktree(err) {
+			g.d.log.Printf("snapshot of %s: %v", dir, err)
+		}
 		return
 	}
 	tree, err := r.Snapshot(ctx)
@@ -364,7 +397,7 @@ func (d *Daemon) gitRevert(p proto.GitWriteParams) (string, error) {
 	if !changed {
 		return "", fmt.Errorf("%s has no changes to revert", p.Path)
 	}
-	if err := r.Revert(ctx, rev, p.Path, p.Hash, p.Text); err != nil {
+	if err := r.Revert(ctx, rev, p.Path, p.OldPath, p.Hash, p.Text); err != nil {
 		return "", err
 	}
 	// The panes of the file's worktree show their changes anew, as with

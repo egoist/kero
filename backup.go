@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,7 +86,10 @@ type backupState struct {
 	// sig is what the backup is of, as last seen, changed when it
 	// changed; written what the file has.
 	sig, written string
-	changed      time.Time
+	// said is the failure last said, so that a failure that goes on is
+	// said once, not once a second.
+	said    string
+	changed time.Time
 }
 
 // loadBackup reads the viewers and the edits the app left as it last
@@ -224,9 +229,16 @@ func (a *App) backupEdits(c *ui.Context) {
 	if err := writeBackup(a.backupNow()); err != nil {
 		// Nothing was written, so the backup is still owed: another
 		// moment on, and it tries again — not as though it were done.
+		// The user's edits are not backed up: say it, once per trouble,
+		// and not once a second.
+		if err.Error() != bs.said {
+			bs.said = err.Error()
+			a.toast(locales.ToastBackupFailed(err.Error()))
+		}
 		c.After(backupDelay)
 		return
 	}
+	bs.said = ""
 	bs.written = sig
 }
 
@@ -235,10 +247,18 @@ func (a *App) backupEdits(c *ui.Context) {
 // so that one that was not is tried again.
 func writeBackup(vb viewerBackup) error {
 	path := backupPath()
+	if err := keepBrokenBackup(path); err != nil {
+		return err
+	}
 	if len(vb.Views) == 0 && len(vb.Unsaved) == 0 {
 		// Nothing of the user's to keep; a file that isn't there is
-		// the answer already.
-		os.Remove(path)
+		// the answer already. One that is there but cannot be taken
+		// away is a failure to say, not "the backup is gone": the stale
+		// edits it holds would come back after the next start, as though
+		// they had never been saved and closed.
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		return nil
 	}
 	b, err := json.Marshal(vb)
@@ -254,6 +274,31 @@ func writeBackup(vb viewerBackup) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// keepBrokenBackup moves an unreadable backup aside before removing or
+// replacing it, without overwriting an earlier backup kept there.
+func keepBrokenBackup(path string) error {
+	old, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		var held viewerBackup
+		if json.Unmarshal(old, &held) == nil {
+			return nil
+		}
+	}
+	broken := path + ".broken"
+	if _, err := os.Lstat(broken); err == nil {
+		return fmt.Errorf("cannot move the unreadable backup aside: %s already exists", broken)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(path, broken); err != nil {
+		return fmt.Errorf("the backup that is there cannot be read or moved aside: %w", err)
+	}
+	return nil
 }
 
 // backupOnQuit writes the backup as the app quits: nothing retries this

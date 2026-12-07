@@ -1259,16 +1259,57 @@ func (a *App) shellPage(c *ui.Context, pal *palette) {
 		})
 	})
 	settingsGroup(c, pal, locales.SetEnvironment(), locales.SetEnvironmentDetail(), func() {
-		for i, kv := range s.Env {
-			k, v, _ := strings.Cut(kv, "=")
-			ui.Row(c.Key("env"+strconv.Itoa(i))).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, k).Font("monospace").FontSize(12.5).FontWeight(600).TextColor(pal.text)
-				ui.Text(c, v).Font("monospace").FontSize(12.5).TextColor(pal.textMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
-				idx := i
-				iconButton(c, "rm", closeIcon, locales.CommonRemove(), pal, func() {
-					a.set.Env = slices.Delete(slices.Clone(a.set.Env), idx, idx+1)
+		// A switch's label tells its entry apart: two entries of one
+		// name would read alike to a screen reader, and a test's Click
+		// would always find the first. The value tells same-name entries
+		// apart; a counter does it for identical entries.
+		dups := map[string]int{}
+		for _, kv := range s.Env {
+			dups[kv]++
+		}
+		for _, kv := range s.DisabledEnv {
+			dups[kv]++
+		}
+		seen := map[string]int{}
+		for _, enabled := range []bool{true, false} {
+			entries := s.Env
+			if !enabled {
+				entries = s.DisabledEnv
+			}
+			for i, kv := range entries {
+				k, v, _ := strings.Cut(kv, "=")
+				keyColor := pal.text
+				if !enabled {
+					keyColor = pal.textMuted
+				}
+				occ := seen[kv] + 1
+				seen[kv] = occ
+				label := locales.SetEnvironment() + ": " + kv
+				if dups[kv] > 1 {
+					label += " (" + strconv.Itoa(occ) + ")"
+				}
+				ui.Row(c.Key("env"+strconv.FormatBool(enabled)+strconv.Itoa(i))).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, k).Font("monospace").FontSize(12.5).FontWeight(600).TextColor(keyColor)
+					ui.Text(c, v).Font("monospace").FontSize(12.5).TextColor(pal.textMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
+					on := enabled
+					toggle(c.Key("enabled"), &on, pal).Label(label).OnChange(func() {
+						if enabled {
+							a.set.Env = slices.Delete(slices.Clone(a.set.Env), i, i+1)
+							a.set.DisabledEnv = append(slices.Clone(a.set.DisabledEnv), kv)
+						} else {
+							a.set.DisabledEnv = slices.Delete(slices.Clone(a.set.DisabledEnv), i, i+1)
+							a.set.Env = append(slices.Clone(a.set.Env), kv)
+						}
+					})
+					iconButton(c, "rm", closeIcon, locales.CommonRemove(), pal, func() {
+						if enabled {
+							a.set.Env = slices.Delete(slices.Clone(a.set.Env), i, i+1)
+						} else {
+							a.set.DisabledEnv = slices.Delete(slices.Clone(a.set.DisabledEnv), i, i+1)
+						}
+					})
 				})
-			})
+			}
 		}
 		ui.Row(c).Padding(8, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 			addEnv := func() {
@@ -1341,15 +1382,14 @@ func (a *App) agentsPage(c *ui.Context, pal *palette) {
 				label = locales.CommonReinstall()
 			}
 			if button(c, "cli", label, "", a.ss.cliPath == "", pal) {
-				a.installCLI()
-				time.AfterFunc(1500*time.Millisecond, func() { a.update(a.refreshAgents) })
+				a.installCLI(true)
 			}
 		})
 	})
 	settingsGroup(c, pal, locales.SetSkills(), locales.SetSkillsDetail(), func() {
 		for _, st := range cli.SkillStates() {
 			name := map[string]string{"claude": "Claude Code", "codebuddy": "CodeBuddy Code", "agents": "Codex, OpenCode, Pi"}[st.Agent]
-			detail := map[string]string{"current": locales.SetSkillInstalled(), "outdated": locales.SetSkillOutdated(), "missing": locales.SetSkillMissing()}[st.State] + " · " + proto.ShortDir(st.Dir)
+			detail := map[string]string{"current": locales.SetSkillInstalled(), "outdated": locales.SetSkillOutdated(), "missing": locales.SetSkillMissing(), "unreadable": locales.SetSkillUnreadable()}[st.State] + " · " + proto.ShortDir(st.Dir)
 			settingRow(c, pal, name, detail, func() {
 				agent := st.Agent
 				if st.State != "missing" && button(c, "rm-"+agent, locales.CommonRemove(), "", false, pal) {
@@ -1691,11 +1731,15 @@ func (a *App) setShortcut(id, accel string) {
 		sc[k] = v
 	}
 	a.ss.notice = ""
+	taken := ""
 	if accel != "" {
 		for _, other := range actions.All {
 			if other.ID != id && strings.EqualFold(actions.Keys(other, sc), accel) {
-				sc[other.ID] = ""
-				a.ss.notice = locales.SetShortcutTaken(actions.Glyphs(accel), strings.TrimSuffix(actionTitle(other.ID), "…"))
+				// The other action loses the keys: its own binding goes,
+				// and it falls back to its default — which is none of its
+				// own when the keys it had by default are the ones taken.
+				delete(sc, other.ID)
+				taken = other.ID
 			}
 		}
 	}
@@ -1709,6 +1753,14 @@ func (a *App) setShortcut(id, accel string) {
 		sc = nil
 	}
 	a.set.Shortcuts = sc
+	// The other action says it has none now, when it has none: the keys
+	// it had by default are the ones taken.
+	if taken != "" {
+		other, _ := actions.Find(taken)
+		if actions.Keys(other, a.set.Shortcuts) == "" {
+			a.ss.notice = locales.SetShortcutTaken(actions.Glyphs(accel), strings.TrimSuffix(actionTitle(other.ID), "…"))
+		}
+	}
 }
 
 // keyNames are the keys a shortcut takes, by their accelerator names.

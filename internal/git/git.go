@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ErrNoGit: git isn't installed, or on macOS only as the stub that asks to
@@ -58,6 +60,10 @@ func runInput(ctx context.Context, dir string, env []string, stdin []byte, args 
 		return nil, ErrNoGit
 	}
 	cmd := exec.CommandContext(ctx, git, append([]string{"--no-optional-locks", "-c", "core.quotepath=false", "-c", "color.ui=false"}, args...)...)
+	// The context kills git. A child it left holding the output, as a
+	// core.fsmonitor hook, would otherwise keep the caller until that
+	// child exits. The wait is bounded, as the other command runners are.
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	cmd.Env = append(cmd.Env, env...)
@@ -90,7 +96,9 @@ type Repo struct {
 
 // Open returns the worktree that holds dir.
 func Open(ctx context.Context, dir string) (Repo, error) {
-	out, err := run(ctx, dir, nil, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	// The words of git's answer are read (NoWorktree), so git runs in the
+	// C locale, whatever the user's is.
+	out, err := run(ctx, dir, cLocale, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
 		return Repo{}, err
 	}
@@ -98,15 +106,44 @@ func Open(ctx context.Context, dir string) (Repo, error) {
 	if len(lines) != 3 {
 		return Repo{}, errors.New("git rev-parse: not a worktree")
 	}
-	// --git-common-dir is relative to dir, unless absolute.
+	// A relative answer is relative to the directory git really ran in,
+	// which behind a symlink is the target's physical path, not dir:
+	// joining onto dir would collapse ".." against the symlink's own
+	// components. Join onto the resolved dir instead, falling back to dir
+	// when it cannot be resolved.
+	real := dir
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		real = r
+	}
 	path := func(p string) string {
-		p = filepath.FromSlash(strings.TrimSpace(p))
+		p = filepath.FromSlash(strings.TrimSuffix(p, "\r\n"))
+		p = filepath.FromSlash(strings.TrimSuffix(p, "\n"))
+		p = filepath.FromSlash(strings.TrimSuffix(p, "\r"))
 		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
+			p = filepath.Join(real, p)
 		}
 		return filepath.Clean(p)
 	}
 	return Repo{Root: path(lines[0]), GitDir: path(lines[1]), Common: path(lines[2])}, nil
+}
+
+// NoWorktree reports whether err says there is no worktree to follow:
+// git itself is not installed, or the directory is outside any
+// repository (up to its mount point, where git stops looking), a bare
+// one, or gone — the chdir to it fails before git runs, which for
+// finding a worktree is as good as none. A directory that is there but
+// whose git cannot be read (a .git file pointing nowhere, say) answers
+// differently, and is a failure to say, not an absence.
+func NoWorktree(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNoGit) || errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "not a git repository (or any") ||
+		strings.Contains(msg, "must be run in a work tree")
 }
 
 // Ignored returns which of names, entries of dir, git ignores there: none

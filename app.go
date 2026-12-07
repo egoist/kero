@@ -1310,6 +1310,17 @@ func (a *App) callOn(h *host, method string, params any, done func(err error)) {
 
 func (a *App) toast(msg string) { a.pendingToast = msg }
 
+// cliInstallResult reports the result in the window that started the install.
+func (a *App) cliInstallResult(fromSettings bool, msg string) {
+	if fromSettings && a.setWin != nil {
+		a.refreshAgents()
+		a.ss.toast = msg
+		a.setWin.Invalidate()
+		return
+	}
+	a.toast(msg)
+}
+
 // newSession starts a session in a project: in the directory of the
 // session shown when it is the project's, as a terminal's new tab does,
 // else the project's. With no project, it is the shown session's host's.
@@ -1347,7 +1358,8 @@ func (a *App) newSessionOn(h *host, projectID string) {
 	case "custom":
 		p.Dir = home
 		if !h.remote() {
-			if dir := expandHome(a.set.NewSessionPath); isDir(dir) {
+			dir := expandHome(a.set.NewSessionPath)
+			if isDir, err := isDir(dir); isDir || err != nil && !errors.Is(err, os.ErrNotExist) {
 				p.Dir = dir
 			}
 		}
@@ -1374,10 +1386,15 @@ func expandHomeForOS(p, home, goos string) string {
 	return p
 }
 
-// isDir tells whether a folder exists.
-func isDir(p string) bool {
+// isDir tells whether p is a folder, and says when it could not be
+// checked: a configured session directory that cannot be looked into is
+// not one that should silently become the home directory.
+func isDir(p string) (bool, error) {
 	st, err := os.Stat(p)
-	return err == nil && st.IsDir()
+	if err != nil {
+		return false, err
+	}
+	return st.IsDir(), nil
 }
 
 // create starts a session on a host, and shows it, opening the project
