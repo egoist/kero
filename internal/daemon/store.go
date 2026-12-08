@@ -212,6 +212,7 @@ func (d *Daemon) restore() {
 	}
 	d.projects = st.Projects
 	when := time.UnixMilli(st.Saved).Format("Mon Jan 2 15:04")
+	sessions, panes := 0, 0
 	for _, ss := range st.Sessions {
 		s := &session{id: ss.ID, project: ss.Project, name: ss.Name, agentNamed: ss.AgentNamed, created: ss.Created, restored: true, focus: ss.Focus, worktree: ss.Worktree}
 		for _, sp := range ss.Panes {
@@ -246,8 +247,13 @@ func (d *Daemon) restore() {
 			s.zoomed = ss.Zoomed
 		}
 		d.sessions = append(d.sessions, s)
+		sessions++
+		panes += len(s.panes)
 		d.log.Printf("session %s restored, %d panes", s.id, len(s.panes))
 	}
+	// The one line a restart after a crash is found by: what the
+	// predecessor left and what came back with it.
+	d.log.Printf("picked up after a previous kerod (state saved %s): %d sessions, %d panes restored", when, sessions, panes)
 }
 
 // restorePane starts a pane of the last daemon again, under its

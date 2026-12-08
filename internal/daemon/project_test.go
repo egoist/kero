@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"encoding/json"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -278,7 +280,9 @@ func TestProjectCreatePersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.saveState()
-	restored := &Daemon{dir: d.dir}
+	// restore says what it picked up; the daemon it says it to needs a
+	// log.
+	restored := &Daemon{dir: d.dir, log: log.New(io.Discard, "", 0)}
 	restored.viewed.Store(new(string))
 	restored.restore()
 	if got := restored.state().Projects; !slices.Equal(got, []proto.Project{first}) {
@@ -321,7 +325,9 @@ func TestProjectMovePersists(t *testing.T) {
 	}
 	move(ids[0], 1)
 	d.saveState()
-	restored := &Daemon{dir: d.dir}
+	// restore says what it picked up; the daemon it says it to needs a
+	// log.
+	restored := &Daemon{dir: d.dir, log: log.New(io.Discard, "", 0)}
 	restored.viewed.Store(new(string))
 	restored.restore()
 	if got := order(restored.state()); !slices.Equal(got, []string{"b", "a", "c"}) {
