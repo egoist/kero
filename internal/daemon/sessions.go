@@ -401,6 +401,14 @@ func (d *Daemon) split(p proto.CreateParams) (proto.Session, error) {
 		pn.close()
 		return proto.Session{}, errors.New("the session closed")
 	}
+	if d.findPaneLocked(atID) == nil {
+		// The source pane closed while the new one started: the layout
+		// passes over a source it no longer holds, and the new pane
+		// would sit in the session with no place drawn for it.
+		d.mu.Unlock()
+		pn.close()
+		return proto.Session{}, fmt.Errorf("pane %s closed", atID)
+	}
 	if s.layout == nil {
 		s.layout = &proto.Layout{Pane: s.panes[0].info.ID}
 	}
