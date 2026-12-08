@@ -146,6 +146,32 @@ func TestUnreadableHistoryIsSaid(t *testing.T) {
 	}
 }
 
+// A kerod that picks up after a predecessor says so in one line: when
+// the state was saved and what came back with it.
+func TestRestoreSaysItPickedUpAfterAPredecessor(t *testing.T) {
+	d := testDaemon(t)
+	var buf bytes.Buffer
+	d.log = log.New(&buf, "", 0)
+	saved := savedState{Version: 2, Saved: 1791667200000, Projects: d.projects, Sessions: []savedSession{{
+		ID: "s1", Project: "pr", Name: "s1",
+		Panes: []savedPane{{ID: "p1", Dir: d.dir, Cols: 80, Rows: 24}, {ID: "p2", Dir: d.dir, Cols: 80, Rows: 24}},
+	}}}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.statePath(), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.restore()
+	want := "picked up after a previous kerod (state saved " +
+		time.UnixMilli(saved.Saved).Format("Mon Jan 2 15:04") +
+		"): 1 sessions, 2 panes restored"
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("the pickup was not said:\n%s", buf.String())
+	}
+}
+
 // A state that could not be read is said: the sessions of the last
 // daemon are gone, and nobody is told.
 func TestUnreadableStateIsSaid(t *testing.T) {
