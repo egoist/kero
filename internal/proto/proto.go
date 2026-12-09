@@ -34,6 +34,9 @@ type Hello struct {
 	Session string `json:"session,omitempty"`
 	Cols    int    `json:"cols,omitempty"`
 	Rows    int    `json:"rows,omitempty"`
+	// TemporarySize makes this attachment's grid size last only while a
+	// requester is attached. Cell pixel dimensions are kept unchanged.
+	TemporarySize bool `json:"temporarySize,omitempty"`
 	// Who connects, which `kero __bridge` adds to the Hello of a remote
 	// client's stream, for `kero clients`: the SSH client's address, how it
 	// came (ssh, wsl), and what the client said it is (MuxHello.Client).
@@ -58,6 +61,8 @@ type Welcome struct {
 	// Attach only: the size of the snapshot that follows.
 	Cols int `json:"cols,omitempty"`
 	Rows int `json:"rows,omitempty"`
+	// TemporarySize confirms that the attach request opted into temporary sizing.
+	TemporarySize bool `json:"temporarySize,omitempty"`
 }
 
 // Request is a call on a control connection.

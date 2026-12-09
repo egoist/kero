@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bufio"
+	"encoding/json"
 	"io"
 	"net"
 	"testing"
@@ -95,6 +97,94 @@ func TestPaneSizeReconnect(t *testing.T) {
 	size("the new connection's", 80, 30)
 	s.detach(old)
 	size("the old one gone", 80, 30)
+}
+
+func TestTemporaryPaneSizeOverStream(t *testing.T) {
+	d := testDaemon(t)
+	d.clients = map[*proto.ClientInfo]struct{}{}
+	ses, err := d.create(proto.CreateParams{Project: "pr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ses.Panes[0].ID
+	s := d.findPane(id)
+	t.Cleanup(s.close)
+	wantCols, wantRows := ses.Panes[0].Cols, ses.Panes[0].Rows
+
+	for _, temporary := range []bool{true, false} {
+		conn, server := net.Pipe()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		done := make(chan struct{})
+		go func() {
+			d.serve(server, identity{peer: "uid 501", via: "unix"})
+			close(done)
+		}()
+		t.Cleanup(func() { conn.Close() })
+		if err := json.NewEncoder(conn).Encode(proto.Hello{Kind: "attach", Version: proto.Version, Session: id, TemporarySize: temporary}); err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(conn)
+		line, err := proto.ReadLine(r, proto.MaxLine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var welcome proto.Welcome
+		if err := json.Unmarshal(line, &welcome); err != nil || welcome.Error != "" || welcome.TemporarySize != temporary {
+			t.Fatalf("attach welcome = %+v, decode error = %v", welcome, err)
+		}
+		frames := proto.NewFrameReader(r)
+		if kind, _, err := frames.Read(); err != nil || kind != proto.FrameOutput {
+			t.Fatalf("initial frame = %q, %v", kind, err)
+		}
+		if err := proto.WriteFrame(conn, proto.FrameResize, proto.ResizePixelsPayload(48, 24, 0, 0)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			kind, _, err := frames.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == proto.FrameResized {
+				break
+			}
+		}
+		paneSize(t, s)("while attached", 48, 24)
+		conn.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("attach did not end")
+		}
+		if !temporary {
+			wantCols, wantRows = 48, 24
+		}
+		paneSize(t, s)("after disconnect", wantCols, wantRows)
+	}
+}
+
+func TestTemporaryPaneSizeHandoff(t *testing.T) {
+	s := testPane(t)
+	size := paneSize(t, s)
+	mac, first, second := attached(t, s), attached(t, s), attached(t, s)
+	first.temporarySize, second.temporarySize = true, true
+
+	s.ask(mac, 90, 30, 9, 18)
+	s.ask(first, 48, 24, 10, 20)
+	s.claim(first)
+	size("first phone took over", 48, 24)
+	if s.cellW != 9 || s.cellH != 18 {
+		t.Fatalf("temporary resize changed cell pixels to %dx%d", s.cellW, s.cellH)
+	}
+	s.ask(second, 55, 28, 0, 0)
+	s.claim(second)
+	size("second phone took over", 55, 28)
+	s.detach(second)
+	size("back to first phone", 48, 24)
+	s.ask(mac, 95, 32, 9, 18)
+	s.detach(first)
+	size("back to the live desktop size", 95, 32)
+	s.detach(mac)
+	size("desktop disconnect keeps latest size", 95, 32)
 }
 
 // What an app's terminal sends as its pane gains or loses the keyboard,

@@ -800,6 +800,7 @@ func (d *Daemon) serveAttach(conn net.Conn, r *bufio.Reader, hello proto.Hello, 
 		return
 	}
 	a := newAttachment(conn)
+	a.temporarySize = hello.TemporarySize
 	first, cols, rows, ok := s.attach(a)
 	if !ok {
 		welcome.Error = "session closed"
@@ -809,6 +810,7 @@ func (d *Daemon) serveAttach(conn net.Conn, r *bufio.Reader, hello proto.Hello, 
 	defer s.detach(a)
 	defer a.finish()
 	welcome.Cols, welcome.Rows = cols, rows
+	welcome.TemporarySize = a.temporarySize
 	if err := json.NewEncoder(conn).Encode(welcome); err != nil {
 		return
 	}
