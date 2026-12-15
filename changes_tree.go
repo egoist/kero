@@ -13,7 +13,8 @@ import (
 // folder folds it, and while the viewer shows them the file whose diff is
 // at the top shows as the one there, the tree scrolling along to it. It
 // lists them in the diffs' order, the worktree's paths', so that it reads
-// down as they do.
+// down as they do. Dragged onto a pane, a row types its path there, as a
+// row of the Files tab does.
 
 // treeNode is a folder of the tree, or a file: a folder with a folder
 // alone in it is one, named "internal/auth", as GitHub shows them.
@@ -126,19 +127,30 @@ func (a *App) changesTree(c *ui.Context, pal *palette, s *proto.Session, cf *cha
 			}
 		}
 	}
+	h := a.hostOf(cf.pane.ID)
+	drag := func(row ui.Element, rel string) {
+		if res.Root == "" {
+			return
+		}
+		if h.windows() {
+			rel = strings.ReplaceAll(rel, "/", `\`)
+		}
+		row.Drag(fileDrag{host: h.name, path: h.joinPath(res.Root, rel)})
+	}
 	ui.List(c.Key("tree"), tl, len(items), func(i int) {
 		it := items[i]
 		if it.file < 0 {
-			a.treeFolder(c, pal, it.name, it.path, it.depth, it.open, false, func() {
+			row := a.treeFolder(c, pal, it.name, it.path, it.depth, it.open, false, func() {
 				if ch.treeClosed == nil {
 					ch.treeClosed = map[string]bool{}
 				}
 				ch.treeClosed[scope+"|"+it.path] = it.open
 			})
+			drag(row, it.path)
 			return
 		}
 		f := res.Files[it.file]
-		a.treeFile(c, pal, it, f, f.Path == cur, func() {
+		row := a.treeFile(c, pal, it, f, f.Path == cur, func() {
 			ch.picked = f.Path
 			a.focusViewer()
 			if cf.ls != nil {
@@ -148,6 +160,7 @@ func (a *App) changesTree(c *ui.Context, pal *palette, s *proto.Session, cf *cha
 			ch.reveal = f.Path
 			a.openView(s, sideChanges, nil)
 		})
+		drag(row, f.Path)
 	}).Grow(1).MinHeight(0).Padding(0, 10, 16, 10)
 }
 
@@ -197,7 +210,7 @@ func (a *App) treeFolder(c *ui.Context, pal *palette, name, tip string, depth in
 
 // treeFile is a changed file of the tree: its icon, its name, and its
 // change as a letter in its color at the right, as VS Code shows them.
-func (a *App) treeFile(c *ui.Context, pal *palette, it treeItem, f proto.GitFile, current bool, pick func()) {
+func (a *App) treeFile(c *ui.Context, pal *palette, it treeItem, f proto.GitFile, current bool, pick func()) ui.Element {
 	tip := f.Path
 	if f.OldPath != "" {
 		tip = f.OldPath + " → " + f.Path
@@ -217,4 +230,5 @@ func (a *App) treeFile(c *ui.Context, pal *palette, it treeItem, f proto.GitFile
 		letter, col := a.statusLetter(pal, f.Status)
 		ui.Text(c, letter).FontSize(10.5).FontWeight(650).TextColor(col).SingleLine().Shrink(0)
 	})
+	return row
 }
