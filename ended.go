@@ -58,6 +58,9 @@ func (a *App) conversationsAnswered(h *host, list []proto.Conversation, gen uint
 		return
 	}
 	h.convAsked = false
+	if h.cfg.Disabled || !slices.Contains(a.hosts, h) {
+		return
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "unknown method") {
 			// An older kerod knows of none: ask it no more.

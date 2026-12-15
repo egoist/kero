@@ -177,8 +177,21 @@ func (a *App) hostRow(c *ui.Context, pal *palette, h *host) {
 			iconButton(c, "edit", editIcon, locales.HostEdit(), pal, func() {
 				a.ss.hostEdit = hostDraft{name: h.name, addr: h.cfg.Addr, editing: h.name}
 			})
-			iconButton(c, "reconnect", reloadIcon, locales.HostReconnect(), pal, func() { a.reconnectHost(h) })
+			if !h.cfg.Disabled {
+				iconButton(c, "reconnect", reloadIcon, locales.HostReconnect(), pal, func() { a.reconnectHost(h) })
+			}
 			iconButton(c, "remove", closeIcon, locales.HostRemove(), pal, func() { a.ss.confirm = a.removeHostConfirmation(h) })
+		})
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(0, 0, 0, 26).Children(func() {
+			ui.Text(c, locales.SetHostEnabled()).FontSize(12.5).TextColor(pal.text).Grow(1)
+			on, name := !h.cfg.Disabled, h.name
+			toggle(c.Key("enabled"), &on, pal).Label(locales.SetHostEnabled()).OnClick(func() {
+				s := a.set.Clone()
+				if cfg := s.Host(name); cfg != nil {
+					cfg.Disabled = !on
+				}
+				a.set = s
+			})
 		})
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(0, 0, 0, 26).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -198,7 +211,7 @@ func (a *App) hostRow(c *ui.Context, pal *palette, h *host) {
 		// What fixes it, a button of its own size, under the host.
 		ui.Row(c).Padding(0, 0, 0, 26).Children(func() {
 			switch {
-			case h.busy != "":
+			case h.cfg.Disabled || h.busy != "":
 			case errorsIsNotInstalled(h):
 				if button(c, "install", locales.HostInstall(), "", true, pal) {
 					a.installOnHost(h)
@@ -274,6 +287,8 @@ func errorsIsNotInstalled(h *host) bool { return errors.Is(h.errKind, remote.Err
 // hostStatus says how the app stands with a host.
 func (a *App) hostStatus(h *host) string {
 	switch {
+	case h.cfg.Disabled:
+		return locales.SetHostDisabled()
 	case h.busy == "install":
 		return locales.HostInstalling(h.name)
 	case h.busy == "update":

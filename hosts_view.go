@@ -30,8 +30,13 @@ var (
 
 // hostNeedsRow reports whether a host has a row of its own in the
 // sidebar, besides its groups: while it can't be reached, wants updating
-// first, or is busy with what the user asked, as installing Kero.
+// first, or is busy with what the user asked, as installing Kero. A host
+// the user turned off stays out of the sidebar; Settings › Hosts turns it
+// back on.
 func (a *App) hostNeedsRow(h *host) bool {
+	if h.cfg.Disabled {
+		return false
+	}
 	return h.busy != "" || h.conn == connFailed || h.conn == connVersion
 }
 
@@ -89,6 +94,8 @@ func (a *App) hostTag(c *ui.Context, pal *palette, h *host) {
 // a chip when Kero there wants updating or kerod restarting.
 func (a *App) hostState(c *ui.Context, pal *palette, h *host) {
 	switch {
+	case h.cfg.Disabled:
+		a.hostDot(c, pal, pal.textFaint, locales.SetHostDisabled())
 	case h.busy != "":
 		ui.Spinner(c).Size(12, 12)
 	case h.conn == connConnecting && h.loaded:
@@ -229,8 +236,13 @@ func (a *App) hostMenu(m *ui.Menu, h *host) {
 		a.openProjectOn(h)
 	}
 	m.Separator()
-	if m.Item(locales.HostReconnect()).Chosen() {
+	if m.Item(locales.HostReconnect()).Disabled(h.cfg.Disabled).Chosen() {
 		a.reconnectHost(h)
+	}
+	if !h.cfg.Disabled {
+		if m.Item(locales.HostTurnOff()).Chosen() {
+			a.setHostDisabled(h.name, true)
+		}
 	}
 	if m.Item(locales.HostRestartAction(h.name)).Disabled(h.rc == nil || h.busy != "").Chosen() {
 		a.offerHostRestart(h)
@@ -260,6 +272,9 @@ func (a *App) hostMenu(m *ui.Menu, h *host) {
 
 // reconnectHost connects to a host again, now, with a new connection.
 func (a *App) reconnectHost(h *host) {
+	if h.cfg.Disabled {
+		return
+	}
 	a.dropTerms(h)
 	if h.cl != nil {
 		go h.cl.Close()

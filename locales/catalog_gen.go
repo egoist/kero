@@ -5538,6 +5538,16 @@ func (msgs Messages) HostReconnect() string {
 	return Catalog.Format(msgs.locale, "hostReconnect", nil)
 }
 
+// HostTurnOff says "Turn Off"
+// in the language the app shows.
+func HostTurnOff() string { return In(i18n.Locale()).HostTurnOff() }
+
+// HostTurnOff says "Turn Off"
+// in the language of msgs.
+func (msgs Messages) HostTurnOff() string {
+	return Catalog.Format(msgs.locale, "hostTurnOff", nil)
+}
+
 // HostReconnectTo says "Reconnect to {host}"
 // in the language the app shows.
 func HostReconnectTo(host string) string { return In(i18n.Locale()).HostReconnectTo(host) }
@@ -6116,6 +6126,26 @@ func SetHostNeedsAddress() string { return In(i18n.Locale()).SetHostNeedsAddress
 // in the language of msgs.
 func (msgs Messages) SetHostNeedsAddress() string {
 	return Catalog.Format(msgs.locale, "setHostNeedsAddress", nil)
+}
+
+// SetHostEnabled says "Connect to this host"
+// in the language the app shows.
+func SetHostEnabled() string { return In(i18n.Locale()).SetHostEnabled() }
+
+// SetHostEnabled says "Connect to this host"
+// in the language of msgs.
+func (msgs Messages) SetHostEnabled() string {
+	return Catalog.Format(msgs.locale, "setHostEnabled", nil)
+}
+
+// SetHostDisabled says "Turned off"
+// in the language the app shows.
+func SetHostDisabled() string { return In(i18n.Locale()).SetHostDisabled() }
+
+// SetHostDisabled says "Turned off"
+// in the language of msgs.
+func (msgs Messages) SetHostDisabled() string {
+	return Catalog.Format(msgs.locale, "setHostDisabled", nil)
 }
 
 // SetHostRemoteControl says "Remote Control"

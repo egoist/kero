@@ -37,6 +37,7 @@ const (
 	connReady
 	connVersion // kerod of another version runs
 	connFailed
+	connDisabled // a host the user turned off
 )
 
 // prefs are what the app remembers between runs; the sessions themselves
@@ -1376,7 +1377,7 @@ func (a *App) addPending(h *host, s proto.Session) {
 func (a *App) openProject() {
 	// With hosts, the app's picker, which goes to any machine, this one
 	// too, as the sidebar has no host of its own to start on.
-	if h := a.selectedHost(); h.remote() || len(a.hosts) > 1 {
+	if h := a.selectedHost(); h.remote() || a.hasEnabledHosts() {
 		a.openProjectOn(h)
 		return
 	}

@@ -143,7 +143,7 @@ func (a *App) pickerView(c *ui.Context, pal *palette) {
 		ui.Row(c).Height(42).Shrink(0).Padding(0, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, hostIcon).Size(14, 14).TextColor(pal.hostColor(h))
 			// The machine it lists, which any other can take the place of.
-			if len(a.hosts) > 1 {
+			if a.hasEnabledHosts() {
 				a.pickerHosts(c, pal, h)
 			} else {
 				ui.Text(c, locales.PickerTitle(h.label())).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(0)
@@ -273,6 +273,9 @@ func (a *App) pickerChosen(items []pickerItem) string {
 func (a *App) pickerHosts(c *ui.Context, pal *palette, shown *host) {
 	ui.Row(c.Key("hosts")).Gap(2).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
 		for _, h := range a.hosts {
+			if h.cfg.Disabled && h != shown {
+				continue
+			}
 			label := h.label()
 			b := ui.ButtonBase(c.Key("host-"+h.name)).Height(24).Padding(0, 8).Radius(6).AlignItems(ui.Center).
 				Label(locales.PickerTitle(label))

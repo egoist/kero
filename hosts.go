@@ -32,19 +32,20 @@ type host struct {
 	cfg  settings.Host // a remote host's, as configured
 	addr remote.Addr
 
-	rc        *remote.Conn // a remote host's connection, nil while there is none
-	cl        *client.Client
-	conn      connState
-	err       string // why the last connection failed
-	errKind   error  // remote.ErrNotInstalled, remote.ErrAuth, else nil
-	daemonApp string // the version of Kero kerod runs
-	daemonFP  string // what its code is made of (proto.Welcome.Build)
-	info      proto.HostInfo
-	retries   int
-	gen       int    // connection attempts: the results of one another followed are dropped
-	dialing   bool   // a connection attempt is under way
-	kerod     string // which kerod it is (kerodID), once connected
-	loaded    bool   // a state came
+	rc         *remote.Conn // a remote host's connection, nil while there is none
+	cl         *client.Client
+	conn       connState
+	err        string // why the last connection failed
+	errKind    error  // remote.ErrNotInstalled, remote.ErrAuth, else nil
+	daemonApp  string // the version of Kero kerod runs
+	daemonFP   string // what its code is made of (proto.Welcome.Build)
+	info       proto.HostInfo
+	retries    int
+	gen        int  // connection attempts: the results of one another followed are dropped
+	dialing    bool // a connection attempt is under way
+	cancelDial context.CancelFunc
+	kerod      string // which kerod it is (kerodID), once connected
+	loaded     bool   // a state came
 	// convs are the conversations the host's kerod remembers, for the
 	// sidebar, as of its count of their changes convGen; convAsked tells
 	// that they're asked for, and convAt when they were asked for last.
@@ -221,10 +222,32 @@ func (a *App) hostNamed(name string) *host {
 // none is.
 func (a *App) selectedHost() *host { return a.hostOf(a.selected) }
 
+// hasEnabledHosts reports whether any remote host is turned on.
+func (a *App) hasEnabledHosts() bool {
+	for _, h := range a.hosts[1:] {
+		if !h.cfg.Disabled {
+			return true
+		}
+	}
+	return false
+}
+
+// setHostDisabled turns a remote host off or back on, saving the setting.
+func (a *App) setHostDisabled(name string, disabled bool) {
+	s := a.set.Clone()
+	cfg := s.Host(name)
+	if cfg == nil || cfg.Disabled == disabled {
+		return
+	}
+	cfg.Disabled = disabled
+	a.applySettings(s)
+}
+
 // syncHosts follows the configuration's hosts: it connects to those added,
 // lets go of those removed, and again of those whose address changed.
 func (a *App) syncHosts() {
 	keep := []*host{a.local()}
+	var enabled, disabled []*host
 	for _, cfg := range a.set.Hosts {
 		addr, err := remote.ParseAddr(cfg.Addr)
 		h := a.hostNamed(cfg.Name)
@@ -234,8 +257,16 @@ func (a *App) syncHosts() {
 		}
 		if h == nil {
 			h = &host{name: cfg.Name, cfg: cfg, addr: addr, conn: connConnecting}
-			if err != nil {
+			if cfg.Disabled {
+				h.conn = connDisabled
+			} else if err != nil {
 				h.conn, h.err = connFailed, err.Error()
+			}
+		} else if h.cfg.Disabled != cfg.Disabled {
+			if cfg.Disabled {
+				disabled = append(disabled, h)
+			} else {
+				enabled = append(enabled, h)
 			}
 		}
 		h.cfg, h.name = cfg, cfg.Name
@@ -253,10 +284,17 @@ func (a *App) syncHosts() {
 		}
 	}
 	a.hosts = keep
+	for _, h := range disabled {
+		a.closeHost(h)
+		h.conn, h.err, h.errKind, h.retries, h.dialing, h.kerod = connDisabled, "", nil, 0, false, ""
+	}
 	// The sessions shown follow the hosts' order.
 	a.mergeState(a.local(), proto.State{Projects: a.projectsOf(a.local()), Sessions: a.sessionsOf(a.local())})
-	for _, h := range added {
-		if h.err == "" {
+	for _, h := range enabled {
+		h.retries, h.err, h.errKind = 0, "", nil
+	}
+	for _, h := range append(added, enabled...) {
+		if !h.cfg.Disabled && h.err == "" {
 			a.connectHost(h)
 		}
 	}
@@ -269,6 +307,10 @@ func (a *App) syncHosts() {
 // sessions in the sidebar.
 func (a *App) closeHost(h *host) {
 	h.gen++
+	if h.cancelDial != nil {
+		h.cancelDial()
+		h.cancelDial = nil
+	}
 	a.dropTerms(h)
 	if h.cl != nil {
 		go h.cl.Close()
@@ -280,6 +322,7 @@ func (a *App) closeHost(h *host) {
 	}
 	a.mergeState(h, proto.State{})
 	h.loaded = false
+	h.convs, h.convGen, h.convKnown, h.convAsked = nil, 0, false, false
 	// Its browser panes' pages, which this machine shows, go with it.
 	for id := range a.webs {
 		if a.sessionOfPane(id) == nil {
@@ -300,26 +343,43 @@ func (h *host) newConnection() {
 // connectHost connects to a host's kerod: through the remote connection
 // it has, else a new one.
 func (a *App) connectHost(h *host) {
+	if h.cfg.Disabled {
+		return
+	}
 	h.gen++
 	gen := h.gen
 	if h.conn != connReady {
 		h.conn = connConnecting
 	}
 	h.dialing = true
+	if h.cancelDial != nil {
+		h.cancelDial()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	h.cancelDial = cancel
 	rc := h.rc
 	go func() {
+		defer cancel()
 		var cl *client.Client
 		var err error
 		if !h.remote() {
 			cl, err = client.Connect(false)
 		} else {
-			if rc == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			fresh := rc == nil
+			if fresh {
 				rc, err = remote.Dial(ctx, h.addr, remote.Options{App: mygo.App.Version(), Client: appClientName()})
-				cancel()
 			}
 			if err == nil {
-				cl, err = client.ConnectVia(rc)
+				if fresh {
+					// Until the connection is registered, closeHost cannot reach it.
+					stop := context.AfterFunc(ctx, func() { rc.Close() })
+					cl, err = client.ConnectVia(rc)
+					if !stop() {
+						err = ctx.Err()
+					}
+				} else {
+					cl, err = client.ConnectVia(rc)
+				}
 			}
 		}
 		a.update(func() { a.connected(h, gen, rc, cl, err) })
@@ -340,7 +400,7 @@ func appClientName() string {
 
 // connected takes the result of connectHost.
 func (a *App) connected(h *host, gen int, rc *remote.Conn, cl *client.Client, err error) {
-	if h.gen != gen || !slices.Contains(a.hosts, h) {
+	if h.gen != gen || h.cfg.Disabled || !slices.Contains(a.hosts, h) {
 		if cl != nil {
 			go cl.Close()
 		}
@@ -350,6 +410,7 @@ func (a *App) connected(h *host, gen int, rc *remote.Conn, cl *client.Client, er
 		return
 	}
 	h.dialing = false
+	h.cancelDial = nil
 	if err == nil && h.remote() {
 		if other := a.sameKerod(h, rc, cl); other != nil {
 			// One kerod, reached twice, as over SSH and the tailnet: its
@@ -451,7 +512,7 @@ func (a *App) lost(h *host, rc *remote.Conn) {
 
 // reconnect connects to a host again, unless it is.
 func (a *App) reconnect(h *host) {
-	if slices.Contains(a.hosts, h) && h.cl == nil && h.busy == "" && !h.dialing {
+	if slices.Contains(a.hosts, h) && !h.cfg.Disabled && h.cl == nil && h.busy == "" && !h.dialing {
 		a.connectHost(h)
 	}
 }
