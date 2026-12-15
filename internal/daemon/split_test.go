@@ -25,6 +25,9 @@ func TestSplitFocusOption(t *testing.T) {
 	if s.focus != "a" || plain.Focus != "a" || plain.CreatedPane == "" || plain.CreatedPane == "a" {
 		t.Fatalf("plain split focus %q, response focus %q, created pane %q", s.focus, plain.Focus, plain.CreatedPane)
 	}
+	if s.prevFocus != "" {
+		t.Fatalf("plain split changed previous focus to %q", s.prevFocus)
+	}
 
 	// An older client omits KeepFocus, so it must still get the new pane as focus.
 	focused, err := d.split(proto.CreateParams{Split: "a", URL: "http://example.com/focused"})
@@ -34,6 +37,12 @@ func TestSplitFocusOption(t *testing.T) {
 	want := focused.CreatedPane
 	if want == "" || s.focus != want || focused.Focus != want {
 		t.Fatalf("focused split focus %q, response focus %q, created pane %q", s.focus, focused.Focus, want)
+	}
+	if err := d.removePane(want); err != nil {
+		t.Fatal(err)
+	}
+	if s.focus != "a" {
+		t.Fatalf("focus after closing split pane = %q, want a", s.focus)
 	}
 }
 
