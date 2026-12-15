@@ -1053,6 +1053,61 @@ func TestDragFileIntoPane(t *testing.T) {
 	}
 }
 
+// A file dragged from the Changes tab onto a pane types its path there, in
+// the worktree, as one from the Files tab does.
+func TestDragChangeIntoPane(t *testing.T) {
+	a, sink, _ := pasteApp(t)
+	sinkB := newSink()
+	termB, err := terminal.New(terminal.Options{Conn: sinkB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { termB.Close() })
+	a.terms["b"] = &termEntry{term: termB}
+	s := &a.st.Sessions[0]
+	g := &proto.GitInfo{Root: "/tmp/demo", Branch: "main", Default: "main", Files: 2}
+	s.Panes[0].Git, s.Panes[1].Git = g, g
+	a.prefs.Side = sideChanges
+	ch := &a.side.changes
+	ch.base, ch.scope, ch.stamp = git.BaseHead, changesScope(&s.Panes[0], git.BaseHead), gitStamp(g)
+	ch.res = &proto.GitChanges{Root: "/tmp/demo", Files: []proto.GitFile{
+		{Path: "docs/my notes.md", Status: "modified"}, {Path: "main.go", Status: "modified"},
+	}}
+	ch.fetched = time.Now()
+	tt := ui.NewTester(a.view, 1280, 720)
+	tt.Frame()
+	tt.Frame()
+	row, ok := tt.Find("my notes.md")
+	if !ok {
+		t.Fatalf("no row; texts %q", tt.Texts())
+	}
+	x, y := row.X+row.W/2, row.Y+row.H/2
+	tx, ty := row.X-220, float32(400)
+	tt.Press(x, y)
+	for i := 1; i <= 12; i++ {
+		f := float32(i) / 12
+		tt.Move(x+(tx-x)*f, y+(ty-y)*f)
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	shot(t, tt, "drag-change-into-pane")
+	tt.Release(tx, ty)
+	tt.Frame()
+	tt.Frame()
+	if got := sinkB.written(t); got != "'/tmp/demo/docs/my notes.md'" {
+		t.Errorf("pane b got %q", got)
+	}
+	if got := sink.quiet(); got != "" {
+		t.Errorf("pane a got %q", got)
+	}
+	if s.Focus != "b" {
+		t.Errorf("the keyboard is in %q", s.Focus)
+	}
+	if v := a.viewOf(s); v != nil {
+		t.Error("the drag opened the diffs")
+	}
+}
+
 // A row's menu sends its path to the agent in the pane, as dragging the
 // row there does, and copies it, in full and as the tree shows it.
 func TestFilesRowMenu(t *testing.T) {
