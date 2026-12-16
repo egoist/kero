@@ -176,6 +176,7 @@ func TestPasteImageLeavesText(t *testing.T) {
 	for name, d := range map[string]transfer.Data{
 		"text and an image": text,
 		"only text":         transfer.TextData("hello"),
+		"text with LF":      transfer.TextData("echo a\necho b"),
 		"only html":         transfer.New(transfer.NewItem(transfer.Bytes(transfer.HTML, []byte("<b>x</b>")))),
 	} {
 		if a.pasteImage("a", d) {
@@ -188,6 +189,50 @@ func TestPasteImageLeavesText(t *testing.T) {
 	if got := sink.quiet(); got != "" {
 		t.Errorf("the program got %q", got)
 	}
+}
+
+// Text copied on Windows has \r\n line ends, which the terminal would
+// send as two Returns each, adding a blank line after every line and
+// breaking multi-line commands (#582). A paste of it sends \n, as the
+// editor does, bracketed when the program asks.
+func TestPasteTextNormalizesCRLF(t *testing.T) {
+	const text = "echo a\r\necho b"
+	for _, c := range []struct {
+		name, want string
+		bracketed  bool
+	}{
+		{"plain", "echo a\recho b", false},
+		{"bracketed", "\x1b[200~echo a\necho b\x1b[201~", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, sink, dir := pasteApp(t)
+			if c.bracketed {
+				a.terms["a"].term.Feed([]byte("\x1b[?2004h"))
+			}
+			if !a.pasteImage("a", transfer.TextData(text)) {
+				t.Fatal("the paste of text with CRLF was left to the terminal")
+			}
+			if got := sink.written(t); got != c.want {
+				t.Errorf("the program got %q, want %q", got, c.want)
+			}
+			if got := pastedFiles(t, dir); len(got) != 0 {
+				t.Errorf("files %q written for a paste of text", got)
+			}
+		})
+	}
+	t.Run("remote", func(t *testing.T) {
+		a, sink, _ := pasteApp(t)
+		if a.owner == nil {
+			a.owner = map[string]*host{}
+		}
+		a.owner["a"] = &host{name: "box", cl: &client.Client{}}
+		if !a.remotePaste("a", transfer.TextData(text)) {
+			t.Fatal("the paste of text with CRLF to a remote pane was left to the terminal")
+		}
+		if got, want := sink.written(t), "echo a\recho b"; got != want {
+			t.Errorf("the program got %q, want %q", got, want)
+		}
+	})
 }
 
 // Files on the clipboard, which offer no text, paste as their paths, as a
@@ -373,6 +418,17 @@ func TestPasteImageByKeys(t *testing.T) {
 	}
 	if got := pastedFiles(t, dir); len(got) != 1 {
 		t.Errorf("pasted files %q after a paste of text, want the one", got)
+	}
+	// Text with Windows line ends pastes as \n, as the editor does.
+	sink.mu.Lock()
+	sink.got = nil
+	sink.mu.Unlock()
+	tt.SetClipboard("echo a\r\necho b")
+	tt.Frame()
+	tt.Key(mods, ui.KeyV)
+	tt.Frame()
+	if got, want := sink.written(t), "\x1b[200~echo a\necho b\x1b[201~"; got != want {
+		t.Errorf("a paste of text with CRLF sent %q, want %q", got, want)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
 
 	"kero/internal/client"
@@ -31,7 +33,8 @@ const (
 // remotePaste takes a paste into a pane of another machine, where this
 // machine's paths mean nothing: the files and the image it holds go to
 // the host (paste.file), and their paths there are pasted, which the
-// programs there read, as Claude Code an image's. Text pastes as it is.
+// programs there read, as Claude Code an image's. Text pastes as it is,
+// except that Windows line ends paste as \n (pasteText).
 func (a *App) remotePaste(id string, d transfer.Data) bool {
 	if !a.hostOf(id).remote() {
 		return false
@@ -49,7 +52,7 @@ func (a *App) remotePaste(id string, d transfer.Data) bool {
 	}
 	// Text, as of cells copied with a picture of them, pastes as text.
 	if t, err := d.Read(transfer.Text); err == nil && len(t) > 0 {
-		return false
+		return pasteText(a.termFor(id), t)
 	}
 	f, ok := imageToPaste(d)
 	if !ok {
@@ -231,6 +234,19 @@ var pasteImageTypes = map[transfer.Format]string{
 	"image/webp": ".webp",
 }
 
+// pasteText takes text whose lines end in \r\n, as copied on Windows, and
+// pastes it with \n, as the editor does (#582): the terminal sends each \r
+// and \n as a Return of its own, adding a blank line after every line and
+// breaking multi-line commands. Text without \r\n is left to the
+// terminal's paste.
+func pasteText(t *terminal.Terminal, text []byte) bool {
+	if t == nil || !bytes.Contains(text, []byte("\r\n")) {
+		return false
+	}
+	t.Paste(strings.ReplaceAll(string(text), "\r\n", "\n"))
+	return true
+}
+
 // pasteImage takes a paste of the clipboard that holds an image and no
 // text, as a screenshot copied to the clipboard does, and pastes the path
 // of a file with the image instead, as dropping the file on the pane
@@ -245,9 +261,10 @@ var pasteImageTypes = map[transfer.Format]string{
 // in a path or in a toast that says why not.
 //
 // It runs on the main thread, as Options.OnPaste does, with what the
-// clipboard holds, and reports whether it took the paste: it takes none
-// that has text, which pastes as it is, or neither files nor an image.
-// Files with no text paste as their paths.
+// clipboard holds, and reports whether it took the paste. It takes text
+// with Windows line ends, which pasteText pastes as \n; other text pastes
+// as it is. Files with no text paste as their paths; a clipboard with
+// neither files nor an image is left to the terminal.
 func (a *App) pasteImage(id string, d transfer.Data) bool {
 	t := a.termFor(id)
 	if t == nil {
@@ -261,7 +278,7 @@ func (a *App) pasteImage(id string, d transfer.Data) bool {
 		return true
 	}
 	if text, _ := d.Read(transfer.Text); len(text) > 0 {
-		return false
+		return pasteText(t, text)
 	}
 	if files, _ := d.Files(); len(files) > 0 {
 		// Files copied in Finder, or an image copied with its file, as
