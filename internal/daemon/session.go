@@ -49,11 +49,14 @@ type pane struct {
 	clients      map[*attachment]struct{}
 	// claimer is the client the user claimed the pane in last (claim), nil
 	// once it detached; stamp orders the clients' asks and claims.
-	claimer  *attachment
-	stamp    uint64
-	shellPID int
-	fgPGID   int
-	cwdAt    time.Time
+	claimer *attachment
+	stamp   uint64
+	// The grid before a temporary requester took over. Zero when the
+	// current size is permanent.
+	sizeBeforeTemporary [2]int
+	shellPID            int
+	fgPGID              int
+	cwdAt               time.Time
 
 	dirty bool // output since the history on disk
 	// seen is what the screen showed when the status last came from it,
@@ -641,9 +644,23 @@ func (s *pane) sizer() *attachment {
 
 // fit gives the pane its sizer's size; s.mu is held.
 func (s *pane) fit() {
-	if c := s.sizer(); c != nil {
-		s.resizeLocked(c.asked[0], c.asked[1], c.asked[2], c.asked[3])
+	c := s.sizer()
+	if c == nil {
+		if before := s.sizeBeforeTemporary; before[0] != 0 {
+			s.sizeBeforeTemporary = [2]int{}
+			s.resizeLocked(before[0], before[1], 0, 0)
+		}
+		return
 	}
+	if c.temporarySize {
+		if s.sizeBeforeTemporary[0] == 0 {
+			s.sizeBeforeTemporary = [2]int{s.info.Cols, s.info.Rows}
+		}
+		s.resizeLocked(c.asked[0], c.asked[1], 0, 0)
+		return
+	}
+	s.sizeBeforeTemporary = [2]int{}
+	s.resizeLocked(c.asked[0], c.asked[1], c.asked[2], c.asked[3])
 }
 
 // resizeLocked resizes the pane's terminal and program; s.mu is held.
@@ -945,8 +962,9 @@ func (s *pane) readText(scrollback bool, lines int) string {
 // attachment is a client attached to a session: its frames go out in
 // order through a queue, so that a slow client never holds the session.
 type attachment struct {
-	conn   net.Conn
-	mirror *terminal.Mirror // what its terminal shows of the session's
+	conn          net.Conn
+	mirror        *terminal.Mirror // what its terminal shows of the session's
+	temporarySize bool             // set from Hello before the attachment is registered
 	// asked is the size its terminal fits (pane.ask), askedAt and claimed
 	// when it asked it and the user last claimed the pane in it
 	// (pane.stamp); pane.mu guards them.
