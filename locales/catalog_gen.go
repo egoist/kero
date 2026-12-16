@@ -4846,6 +4846,56 @@ func (msgs Messages) ChangesOpenFile() string {
 	return Catalog.Format(msgs.locale, "changesOpenFile", nil)
 }
 
+// ChangesRepo says "Repository"
+// in the language the app shows.
+func ChangesRepo() string { return In(i18n.Locale()).ChangesRepo() }
+
+// ChangesRepo says "Repository"
+// in the language of msgs.
+func (msgs Messages) ChangesRepo() string {
+	return Catalog.Format(msgs.locale, "changesRepo", nil)
+}
+
+// ChangesRootRepo says "{name} (root)"
+// in the language the app shows.
+func ChangesRootRepo(name string) string { return In(i18n.Locale()).ChangesRootRepo(name) }
+
+// ChangesRootRepo says "{name} (root)"
+// in the language of msgs.
+func (msgs Messages) ChangesRootRepo(name string) string {
+	return Catalog.Format(msgs.locale, "changesRootRepo", map[string]any{"name": name})
+}
+
+// ChangesRefresh says "Refresh"
+// in the language the app shows.
+func ChangesRefresh() string { return In(i18n.Locale()).ChangesRefresh() }
+
+// ChangesRefresh says "Refresh"
+// in the language of msgs.
+func (msgs Messages) ChangesRefresh() string {
+	return Catalog.Format(msgs.locale, "changesRefresh", nil)
+}
+
+// ChangesHideAddedSubrepos says "Hide Added Sub-repositories"
+// in the language the app shows.
+func ChangesHideAddedSubrepos() string { return In(i18n.Locale()).ChangesHideAddedSubrepos() }
+
+// ChangesHideAddedSubrepos says "Hide Added Sub-repositories"
+// in the language of msgs.
+func (msgs Messages) ChangesHideAddedSubrepos() string {
+	return Catalog.Format(msgs.locale, "changesHideAddedSubrepos", nil)
+}
+
+// ChangesShowAddedSubrepos says "Show Added Sub-repositories"
+// in the language the app shows.
+func ChangesShowAddedSubrepos() string { return In(i18n.Locale()).ChangesShowAddedSubrepos() }
+
+// ChangesShowAddedSubrepos says "Show Added Sub-repositories"
+// in the language of msgs.
+func (msgs Messages) ChangesShowAddedSubrepos() string {
+	return Catalog.Format(msgs.locale, "changesShowAddedSubrepos", nil)
+}
+
 // ChangesUnified says "Unified"
 // in the language the app shows.
 func ChangesUnified() string { return In(i18n.Locale()).ChangesUnified() }
@@ -5176,6 +5226,26 @@ func SetGitStatusDetail() string { return In(i18n.Locale()).SetGitStatusDetail()
 // in the language of msgs.
 func (msgs Messages) SetGitStatusDetail() string {
 	return Catalog.Format(msgs.locale, "setGitStatusDetail", nil)
+}
+
+// SetHideAddedSubrepos says "Hide added sub-repositories"
+// in the language the app shows.
+func SetHideAddedSubrepos() string { return In(i18n.Locale()).SetHideAddedSubrepos() }
+
+// SetHideAddedSubrepos says "Hide added sub-repositories"
+// in the language of msgs.
+func (msgs Messages) SetHideAddedSubrepos() string {
+	return Catalog.Format(msgs.locale, "setHideAddedSubrepos", nil)
+}
+
+// SetHideAddedSubreposDetail says "Hide nested git repositories shown as added (A) in a parent repository's changes."
+// in the language the app shows.
+func SetHideAddedSubreposDetail() string { return In(i18n.Locale()).SetHideAddedSubreposDetail() }
+
+// SetHideAddedSubreposDetail says "Hide nested git repositories shown as added (A) in a parent repository's changes."
+// in the language of msgs.
+func (msgs Messages) SetHideAddedSubreposDetail() string {
+	return Catalog.Format(msgs.locale, "setHideAddedSubreposDetail", nil)
 }
 
 // SetDiffLayout says "Diffs"

@@ -34,6 +34,7 @@ func settingsIndex() []searchEntry {
 		{"general", locales.SetResumeAgents(), "resume-agents claude codex pi opencode conversation restore reboot"},
 		{"general", locales.SetSessionHistory(), "session-history ended sessions archived resume claude codex conversation"},
 		{"general", locales.SetGitStatus(), "git-status branch changes diff repository worktree"},
+		{"general", locales.SetHideAddedSubrepos(), "hide-added-subrepos git nested subrepo submodule added untracked 子仓库 隐藏"},
 		{"general", locales.SetDiffLayout(), "diff-layout diff unified split side by side changes"},
 		{"general", locales.SetWrapLines(), "wrap-lines diff file viewer wrap long lines soft wrap changes files"},
 		{"general", locales.AwakeTitle(), "keep-computer-awake awake sleep caffeinate power agents idle lid"},

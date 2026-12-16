@@ -180,6 +180,7 @@ func (d *Daemon) pokeAt(path string) {
 	for _, dir := range dirs {
 		d.git.poke(dir)
 	}
+	d.git.pokeSub(root)
 }
 
 // changeable returns a path of the host the user may make, move or

@@ -563,12 +563,21 @@ func (d *Daemon) call(c *controlConn, method string, raw json.RawMessage) (any, 
 		d.changed()
 		return true, nil
 
-	case "git.changes", "git.file", "git.diff":
+	case "git.repos":
+		var p proto.GitReposParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		return d.gitRepos(p)
+
+	case "git.status", "git.changes", "git.file", "git.diff":
 		var p proto.GitParams
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
 		switch method {
+		case "git.status":
+			return d.gitStatus(p)
 		case "git.changes":
 			return d.gitChanges(p)
 		case "git.file":

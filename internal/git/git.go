@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,10 +177,14 @@ type Status struct {
 	Ahead    int
 	Behind   int
 	// Files changed, untracked ones too, and the lines they add and
-	// remove.
-	Files   int
-	Added   int
-	Removed int
+	// remove. AddedSubrepos and AddedSubrepoLines count nested git
+	// repositories or submodules that appear as added (untracked or staged
+	// gitlinks), which the UI may hide from a parent repository's counts.
+	Files             int
+	Added             int
+	Removed           int
+	AddedSubrepos     int
+	AddedSubrepoLines int
 	// State is an operation in progress: "merge", "rebase",
 	// "cherry-pick" or "revert".
 	State string
@@ -193,6 +198,7 @@ func (r Repo) Status(ctx context.Context) (Status, error) {
 	}
 	var st Status
 	var untracked []string
+	addedSubrepos := map[string]bool{}
 	fields := strings.Split(string(out), "\x00")
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
@@ -219,12 +225,27 @@ func (r Repo) Status(ctx context.Context) (Status, error) {
 			}
 		case f[0] == '1' || f[0] == 'u':
 			st.Files++
+			if f[0] == '1' {
+				// Ordinary entry: "1 XY sub mH mI mW hH hI path". A gitlink
+				// absent from HEAD (000000 -> 160000) is an added subrepo.
+				if parts := strings.SplitN(f, " ", 9); len(parts) == 9 && parts[3] == "000000" && parts[4] == "160000" {
+					st.AddedSubrepos++
+					addedSubrepos[parts[8]] = true
+				}
+			}
 		case f[0] == '2':
 			st.Files++
 			i++ // the path it was renamed from
 		case f[0] == '?':
 			st.Files++
-			untracked = append(untracked, f[2:])
+			p := f[2:]
+			// With --untracked-files=all, a trailing slash denotes an
+			// untracked nested git repository rather than a plain folder.
+			if strings.HasSuffix(p, "/") && hasGit(filepath.Join(r.Root, filepath.FromSlash(strings.TrimSuffix(p, "/")))) {
+				st.AddedSubrepos++
+			} else {
+				untracked = append(untracked, p)
+			}
 		}
 	}
 	if st.Head != "" {
@@ -233,6 +254,9 @@ func (r Repo) Status(ctx context.Context) (Status, error) {
 			return Status{}, err
 		}
 		for _, n := range parseNumstat(out) {
+			if addedSubrepos[n.path] {
+				st.AddedSubrepoLines += n.added
+			}
 			st.Added += n.added
 			st.Removed += n.removed
 		}
@@ -279,6 +303,94 @@ func countLines(path string) int {
 		n++
 	}
 	return n
+}
+
+// Branch returns the worktree's checked-out branch name, or "" when detached
+// or unreadable. It reads HEAD directly without running git.
+func (r Repo) Branch() string {
+	b, err := os.ReadFile(filepath.Join(r.GitDir, "HEAD"))
+	if err != nil {
+		return ""
+	}
+	ref, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "ref: refs/heads/")
+	if !ok {
+		return ""
+	}
+	return ref
+}
+
+const (
+	subrepoMaxDepth = 4
+	subrepoMaxDirs  = 2000
+)
+
+// hasGit reports whether dir contains a .git directory or file.
+func hasGit(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// skipSubrepoDescent reports dependency and build output directories that are
+// checked as repositories themselves but not walked into when scanning for
+// nested repositories.
+func skipSubrepoDescent(name string) bool {
+	switch name {
+	case "vendor", "target", "dist", "build":
+		return true
+	}
+	return false
+}
+
+// Subrepos returns the slash-separated paths of subdirectories under root that
+// contain a .git entry (excluding root itself), sorted lexicographically. It
+// searches breadth-first up to a bounded depth and directory count, skips
+// symlinks and dot-directories (such as .git, .kero and .claude), and includes
+// repositories ignored by an enclosing .gitignore.
+func Subrepos(ctx context.Context, root string) ([]string, error) {
+	type item struct {
+		dir, rel string
+		depth    int
+	}
+	queue := []item{{dir: root}}
+	visited := 0
+	var out []string
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			break
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		entries, err := os.ReadDir(cur.dir)
+		if err != nil {
+			if cur.depth == 0 {
+				return nil, err
+			}
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "__pycache__" || name == "Pods" {
+				continue
+			}
+			child := filepath.Join(cur.dir, name)
+			childRel := name
+			if cur.rel != "" {
+				childRel = cur.rel + "/" + name
+			}
+			if hasGit(child) {
+				out = append(out, childRel)
+			}
+			if cur.depth+1 < subrepoMaxDepth && visited < subrepoMaxDirs && !skipSubrepoDescent(name) {
+				visited++
+				queue = append(queue, item{dir: child, rel: childRel, depth: cur.depth + 1})
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // DefaultBranch returns the name of the branch the repository's work

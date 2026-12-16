@@ -590,6 +590,9 @@ func (a *App) generalPage(c *ui.Context, pal *palette) {
 		settingRow(c, pal, locales.SetGitStatus(), locales.SetGitStatusDetail(), func() {
 			toggle(c.Key("git-status"), &s.GitStatus, pal)
 		})
+		settingRow(c, pal, locales.SetHideAddedSubrepos(), locales.SetHideAddedSubreposDetail(), func() {
+			toggle(c.Key("hide-added-subrepos"), &s.HideAddedSubrepos, pal)
+		})
 		settingRow(c, pal, locales.SetDiffLayout(), locales.SetDiffLayoutDetail(), func() {
 			segmented(c, "diff-layout", &s.DiffLayout, []string{"auto", "unified", "split"},
 				[]string{locales.SetDiffAuto(), locales.ChangesUnified(), locales.ChangesSplit()})

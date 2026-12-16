@@ -230,10 +230,13 @@ type GitInfo struct {
 	// main or master.
 	Default string `json:"default,omitempty"`
 	// Files changed since HEAD, untracked ones too, and the lines they
-	// add and remove.
-	Files   int `json:"files,omitempty"`
-	Added   int `json:"added,omitempty"`
-	Removed int `json:"removed,omitempty"`
+	// add and remove. AddedSubrepos and AddedSubrepoLines count nested git
+	// repositories or submodules that appear as added.
+	Files             int `json:"files,omitempty"`
+	Added             int `json:"added,omitempty"`
+	Removed           int `json:"removed,omitempty"`
+	AddedSubrepos     int `json:"addedSubrepos,omitempty"`
+	AddedSubrepoLines int `json:"addedSubrepoLines,omitempty"`
 	// State is an operation in progress: merge, rebase, cherry-pick or
 	// revert.
 	State string `json:"state,omitempty"`
@@ -919,16 +922,34 @@ type (
 
 	// GitParams ask about a pane's worktree, since a base: "turn" (its
 	// Turn), "head" or "branch" (where HEAD left the default branch).
+	// Dir opens that repository instead of the pane's working directory
+	// (for a nested repository chosen in the sidebar).
 	// Path and OldPath name a file, slash-separated from the worktree's
 	// root, the file of a rename was OldPath in the base.
 	GitParams struct {
 		Pane    string `json:"pane"`
 		Base    string `json:"base"`
+		Dir     string `json:"dir,omitempty"`
 		Path    string `json:"path,omitempty"`
 		OldPath string `json:"oldPath,omitempty"`
 		// Known is the hash of the file's text the client has (GitText),
 		// which git.file then sends again only when it changed.
 		Known string `json:"known,omitempty"`
+	}
+	// GitReposParams list the nested git repositories under Dir (git.repos).
+	GitReposParams struct {
+		Dir string `json:"dir"`
+	}
+	// GitRepo is a git worktree listed by the Changes sidebar's selector.
+	GitRepo struct {
+		Root    string `json:"root"`
+		Rel     string `json:"rel,omitempty"` // slash-separated from the queried dir; "" for the dir itself
+		Branch  string `json:"branch,omitempty"`
+		Default string `json:"default,omitempty"`
+	}
+	// GitRepos are the nested git repositories found under a directory.
+	GitRepos struct {
+		Repos []GitRepo `json:"repos"`
 	}
 	// GitChanges are the files changed since a base.
 	GitChanges struct {
@@ -936,6 +957,8 @@ type (
 		// BaseName is what the base is to show: "HEAD", or the default
 		// branch's name for "branch"; "" for a turn.
 		BaseName string    `json:"baseName,omitempty"`
+		Branch   string    `json:"branch,omitempty"`
+		Default  string    `json:"default,omitempty"`
 		Files    []GitFile `json:"files"`
 	}
 	GitFile struct {
@@ -947,6 +970,8 @@ type (
 		Added   int    `json:"added,omitempty"`
 		Removed int    `json:"removed,omitempty"`
 		Binary  bool   `json:"binary,omitempty"`
+		// Subrepo is a nested git repository or submodule (mode 160000).
+		Subrepo bool `json:"subrepo,omitempty"`
 	}
 	// GitText is a file's text in the base and now. Same: as Known, so
 	// nothing else is sent.
@@ -966,6 +991,7 @@ type (
 	GitWriteParams struct {
 		Pane    string `json:"pane"`
 		Base    string `json:"base"`
+		Dir     string `json:"dir,omitempty"`
 		Path    string `json:"path"`
 		OldPath string `json:"oldPath,omitempty"`
 		Hash    string `json:"hash"`

@@ -133,6 +133,7 @@ func (a *App) view(c *ui.Context) {
 	// the last frame's would lag a frame as the window resizes, and shake.
 	a.side.rowW = winW - a.chrome.sideW - right - a.chrome.mainPad - rightPad
 	a.side.cf = nil
+	a.side.changes.showedTab, a.side.changes.shownTab = a.side.changes.shownTab, false
 	a.side.files.showed, a.side.files.shown = a.side.files.shown, false
 	row.Children(func() {
 		w := a.chrome.sideW
@@ -567,7 +568,7 @@ func (a *App) sessionRow(c *ui.Context, pal *palette, s *proto.Session, n *int) 
 	if s.Message != "" {
 		tip = s.Message + "\n" + tip
 	}
-	g := sessionGit(s)
+	g := a.shownGit(sessionGit(s))
 	if g != nil {
 		tip += "\n" + gitSummary(g)
 	}

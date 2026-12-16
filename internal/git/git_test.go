@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -555,5 +556,110 @@ func TestOpenThroughSymlink(t *testing.T) {
 				t.Errorf("DefaultBranch() = %q, want %q", def, "main")
 			}
 		})
+	}
+}
+
+func TestSubreposAndNestedChanges(t *testing.T) {
+	ctx := context.Background()
+	r := repo(t, map[string]string{"a.txt": "a\n"})
+
+	initNested := func(rel string, commit bool) string {
+		dir := filepath.Join(r.Root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "init", "-q")
+		if commit {
+			write(t, filepath.Join(dir, "f.txt"), rel+"\n")
+			gitIn(t, dir, "add", "-A")
+			gitIn(t, dir, "commit", "-q", "-m", "init")
+		}
+		return dir
+	}
+
+	// Tracked gitlink committed in parent, then advanced so it shows as modified.
+	tracked := initNested("tracked", true)
+	gitIn(t, r.Root, "-c", "advice.addEmbeddedRepo=false", "add", "tracked")
+	gitIn(t, r.Root, "commit", "-q", "-m", "track sub")
+	write(t, filepath.Join(tracked, "f.txt"), "updated\n")
+	gitIn(t, tracked, "add", "-A")
+	gitIn(t, tracked, "commit", "-q", "-m", "bump")
+
+	// Staged added gitlink (000000 -> 160000).
+	initNested("staged_sub", true)
+	gitIn(t, r.Root, "-c", "advice.addEmbeddedRepo=false", "add", "staged_sub")
+
+	// Untracked committed nested repos (depth 1 and 2).
+	initNested("sub", true)
+	initNested("packages/web", true)
+
+	// Gitignored nested repo: still discovered by Subrepos.
+	initNested("ignored_sub", true)
+	write(t, filepath.Join(r.Root, ".gitignore"), "ignored_sub/\n")
+
+	// A repo named "build" is discovered itself, but not walked into.
+	initNested("build", true)
+	initNested("build/inner", true)
+	write(t, filepath.Join(r.Root, ".gitignore"), "ignored_sub/\nbuild/\n")
+
+	// Unborn nested repo (no commits yet): discovered, and must not break Snapshot.
+	initNested("unborn", false)
+
+	// Skipped locations: dot-directory, node_modules, and symlink.
+	initNested(".hidden/repo", true)
+	initNested("node_modules/pkg", true)
+	outside := repo(t, map[string]string{"x.txt": "x\n"})
+	_ = os.Symlink(outside.Root, filepath.Join(r.Root, "link_sub"))
+
+	// Regular untracked file.
+	write(t, filepath.Join(r.Root, "b.txt"), "b\n")
+
+	got, err := Subrepos(ctx, r.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"build", "ignored_sub", "packages/web", "staged_sub", "sub", "tracked", "unborn"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Subrepos = %q, want %q", got, want)
+	}
+
+	if br := r.Branch(); br != "main" {
+		t.Errorf("Branch = %q, want main", br)
+	}
+	gitIn(t, outside.Root, "checkout", "-q", "--detach", "HEAD")
+	if br := outside.Branch(); br != "" {
+		t.Errorf("detached Branch = %q, want empty", br)
+	}
+
+	st, err := r.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Added subrepos: staged_sub, sub, packages/web, unborn, plus the unignored
+	// .hidden/repo and node_modules/pkg (6 total). Staged added gitlink
+	// contributes 1 added line; untracked ones contribute 0.
+	if st.AddedSubrepos != 6 || st.AddedSubrepoLines != 1 {
+		t.Errorf("Status added subrepos = %d (+%d), want 6 (+1); full status %+v", st.AddedSubrepos, st.AddedSubrepoLines, st)
+	}
+
+	files, err := r.Changes(ctx, "HEAD", "")
+	if err != nil {
+		t.Fatalf("Changes with unborn nested repo failed: %v", err)
+	}
+	byPath := map[string]File{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	for _, p := range []string{"staged_sub", "sub", "packages/web"} {
+		f, ok := byPath[p]
+		if !ok || !f.Subrepo || f.Status != "added" {
+			t.Errorf("%s = %+v (ok=%v), want added subrepo", p, f, ok)
+		}
+	}
+	if f, ok := byPath["tracked"]; !ok || !f.Subrepo || f.Status != "modified" {
+		t.Errorf("tracked = %+v (ok=%v), want modified subrepo", f, ok)
+	}
+	if f, ok := byPath["b.txt"]; !ok || f.Subrepo || f.Status != "added" {
+		t.Errorf("b.txt = %+v (ok=%v), want regular added file", f, ok)
 	}
 }

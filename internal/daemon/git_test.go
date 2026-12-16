@@ -259,3 +259,104 @@ func TestRevertHunkOfRenamedFile(t *testing.T) {
 		t.Errorf("old name unexpectedly restored: %v", err)
 	}
 }
+
+func TestGitReposAndSubrepoOperations(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	p := testPane(t)
+	d := p.d
+	d.log = log.New(io.Discard, "", 0)
+	d.quit = make(chan struct{})
+	d.panes = map[string]*pane{"p": p}
+	d.git = newGitFollow(d)
+
+	parent := gitRepo(t)
+	sub := filepath.Join(parent, "apps", "web")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, sub, "init", "-q")
+	os.WriteFile(filepath.Join(sub, "s.txt"), []byte("one\n"), 0o644)
+	gitIn(t, sub, "add", "-A")
+	gitIn(t, sub, "commit", "-q", "-m", "init")
+	os.WriteFile(filepath.Join(sub, "s.txt"), []byte("one\ntwo\n"), 0o644)
+
+	// A bogus empty .git directory must not be reported as a repository.
+	if err := os.MkdirAll(filepath.Join(parent, "fake", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p.info.Dir = parent
+	p.info.Turn = &proto.Turn{Root: parent, Tree: "HEAD", At: time.Now().UnixMilli()}
+
+	res, err := d.gitRepos(proto.GitReposParams{Dir: parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Repos) != 1 || res.Repos[0].Rel != "apps/web" || res.Repos[0].Root != sub || res.Repos[0].Branch != "main" || res.Repos[0].Default != "main" {
+		t.Fatalf("gitRepos = %+v, want single apps/web repo at %s", res.Repos, sub)
+	}
+
+	// Plain directory (not a git repo) still discovers nested repos.
+	plain := realPath(t, t.TempDir())
+	plainSub := filepath.Join(plain, "api")
+	if err := os.Mkdir(plainSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, plainSub, "init", "-q")
+	gitIn(t, plainSub, "commit", "-q", "--allow-empty", "-m", "init")
+	plainRes, err := d.gitRepos(proto.GitReposParams{Dir: plain})
+	if err != nil || len(plainRes.Repos) != 1 || plainRes.Repos[0].Rel != "api" {
+		t.Fatalf("plain gitRepos = %+v, %v", plainRes.Repos, err)
+	}
+
+	// Filesystem root and home directory are never scanned.
+	home := realPath(t, t.TempDir())
+	homeSub := filepath.Join(home, "proj")
+	os.Mkdir(homeSub, 0o755)
+	gitIn(t, homeSub, "init", "-q")
+	t.Setenv("HOME", home)
+	if hr, err := d.gitRepos(proto.GitReposParams{Dir: home}); err != nil || len(hr.Repos) != 0 {
+		t.Fatalf("home gitRepos = %+v, %v; want empty", hr.Repos, err)
+	}
+	if rr, err := d.gitRepos(proto.GitReposParams{Dir: string(filepath.Separator)}); err != nil || len(rr.Repos) != 0 {
+		t.Fatalf("root gitRepos = %+v, %v; want empty", rr.Repos, err)
+	}
+
+	// Parent sees apps/web as an added subrepo; selecting Dir=sub shows s.txt.
+	pch, err := d.gitChanges(proto.GitParams{Pane: "p", Base: git.BaseHead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pch.Files) != 1 || pch.Files[0].Path != "apps/web" || !pch.Files[0].Subrepo || pch.Files[0].Status != "added" {
+		t.Fatalf("parent changes = %+v", pch.Files)
+	}
+	sch, err := d.gitChanges(proto.GitParams{Pane: "p", Base: git.BaseHead, Dir: sub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sch.Root != sub || len(sch.Files) != 1 || sch.Files[0].Path != "s.txt" || sch.Default != "main" {
+		t.Fatalf("sub changes = %+v", sch)
+	}
+	txt, err := d.gitText(proto.GitParams{Pane: "p", Base: git.BaseHead, Dir: sub, Path: "s.txt"})
+	if err != nil || txt.Old != "one\n" || txt.New != "one\ntwo\n" {
+		t.Fatalf("sub text = %+v, %v", txt, err)
+	}
+	// A turn belonging to parent cannot be queried against sub.
+	if _, err := d.gitChanges(proto.GitParams{Pane: "p", Base: git.BaseTurn, Dir: sub}); err == nil {
+		t.Error("queried parent's turn against nested repo without error")
+	}
+
+	// gitStatus caches and refreshes immediately after pokeAt.
+	st, err := d.gitStatus(proto.GitParams{Dir: sub})
+	if err != nil || st.Files != 1 || st.Added != 1 {
+		t.Fatalf("sub status = %+v, %v", st, err)
+	}
+	os.WriteFile(filepath.Join(sub, "s.txt"), []byte("one\ntwo\nthree\n"), 0o644)
+	d.pokeAt(filepath.Join(sub, "s.txt"))
+	st, err = d.gitStatus(proto.GitParams{Dir: sub})
+	if err != nil || st.Added != 2 {
+		t.Fatalf("sub status after poke = %+v, %v; want +2", st, err)
+	}
+}

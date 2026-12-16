@@ -14,7 +14,7 @@ import (
 // a click shows the Changes tab and the diffs. In a narrow pane, whose header the
 // title and its controls fill, it shows its counts alone, or nothing.
 func (a *App) gitChip(c *ui.Context, pal *palette, s *proto.Session, p *proto.Pane) {
-	g := p.Git
+	g := a.shownGit(p.Git)
 	room := a.paneRef("card-" + p.ID).Bounds(c).W
 	if room > 0 && room < 320 {
 		return
@@ -43,6 +43,18 @@ func (a *App) gitChip(c *ui.Context, pal *palette, s *proto.Session, p *proto.Pa
 	if b.Clicked() {
 		a.defer_(func() { a.toggleSide(sideChanges) })
 	}
+}
+
+// shownGit returns g adjusted for HideAddedSubrepos so the sidebar and pane
+// header counts match the Changes tab.
+func (a *App) shownGit(g *proto.GitInfo) *proto.GitInfo {
+	if g == nil || !a.set.HideAddedSubrepos || g.AddedSubrepos == 0 {
+		return g
+	}
+	cp := *g
+	cp.Files = max(0, cp.Files-cp.AddedSubrepos)
+	cp.Added = max(0, cp.Added-cp.AddedSubrepoLines)
+	return &cp
 }
 
 // branchName is a worktree's branch, or its commit while detached.
