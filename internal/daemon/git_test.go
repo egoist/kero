@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +258,198 @@ func TestRevertHunkOfRenamedFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "a.txt")); !os.IsNotExist(err) {
 		t.Errorf("old name unexpectedly restored: %v", err)
+	}
+}
+
+func TestGitReposAndSubrepoOperations(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	p := testPane(t)
+	d := p.d
+	d.log = log.New(io.Discard, "", 0)
+	d.quit = make(chan struct{})
+	d.panes = map[string]*pane{"p": p}
+	d.git = newGitFollow(d)
+
+	parent := gitRepo(t)
+	sub := filepath.Join(parent, "apps", "web")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, sub, "init", "-q")
+	os.WriteFile(filepath.Join(sub, "s.txt"), []byte("one\n"), 0o644)
+	gitIn(t, sub, "add", "-A")
+	gitIn(t, sub, "commit", "-q", "-m", "init")
+	os.WriteFile(filepath.Join(sub, "s.txt"), []byte("one\ntwo\n"), 0o644)
+
+	// A bogus empty .git directory must not be reported as a repository.
+	if err := os.MkdirAll(filepath.Join(parent, "fake", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p.info.Dir = parent
+	p.info.Turn = &proto.Turn{Root: parent, Tree: "HEAD", At: time.Now().UnixMilli()}
+
+	res, err := d.gitRepos(proto.GitReposParams{Dir: parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Repos) != 1 || res.Repos[0].Rel != "apps/web" || res.Repos[0].Root != sub || res.Repos[0].Branch != "main" || res.Repos[0].Default != "main" {
+		t.Fatalf("gitRepos = %+v, want single apps/web repo at %s", res.Repos, sub)
+	}
+
+	// Plain directory (not a git repo) still discovers nested repos.
+	plain := realPath(t, t.TempDir())
+	plainSub := filepath.Join(plain, "api")
+	if err := os.Mkdir(plainSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, plainSub, "init", "-q")
+	gitIn(t, plainSub, "commit", "-q", "--allow-empty", "-m", "init")
+	plainRes, err := d.gitRepos(proto.GitReposParams{Dir: plain})
+	if err != nil || len(plainRes.Repos) != 1 || plainRes.Repos[0].Rel != "api" {
+		t.Fatalf("plain gitRepos = %+v, %v", plainRes.Repos, err)
+	}
+
+	// Filesystem root and home directory are never scanned.
+	home := realPath(t, t.TempDir())
+	homeSub := filepath.Join(home, "proj")
+	os.Mkdir(homeSub, 0o755)
+	gitIn(t, homeSub, "init", "-q")
+	t.Setenv("HOME", home)
+	if hr, err := d.gitRepos(proto.GitReposParams{Dir: home}); err != nil || len(hr.Repos) != 0 {
+		t.Fatalf("home gitRepos = %+v, %v; want empty", hr.Repos, err)
+	}
+	if rr, err := d.gitRepos(proto.GitReposParams{Dir: string(filepath.Separator)}); err != nil || len(rr.Repos) != 0 {
+		t.Fatalf("root gitRepos = %+v, %v; want empty", rr.Repos, err)
+	}
+
+	// Parent sees apps/web as an added subrepo; selecting Dir=sub shows s.txt.
+	pch, err := d.gitChanges(proto.GitParams{Pane: "p", Base: git.BaseHead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pch.Files) != 1 || pch.Files[0].Path != "apps/web" || !pch.Files[0].Subrepo || pch.Files[0].Status != "added" {
+		t.Fatalf("parent changes = %+v", pch.Files)
+	}
+	sch, err := d.gitChanges(proto.GitParams{Pane: "p", Base: git.BaseHead, Dir: sub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sch.Root != sub || len(sch.Files) != 1 || sch.Files[0].Path != "s.txt" || sch.Default != "main" {
+		t.Fatalf("sub changes = %+v", sch)
+	}
+	txt, err := d.gitText(proto.GitParams{Pane: "p", Base: git.BaseHead, Dir: sub, Path: "s.txt"})
+	if err != nil || txt.Old != "one\n" || txt.New != "one\ntwo\n" {
+		t.Fatalf("sub text = %+v, %v", txt, err)
+	}
+	// A turn belonging to parent cannot be queried against sub.
+	if _, err := d.gitChanges(proto.GitParams{Pane: "p", Base: git.BaseTurn, Dir: sub}); err == nil {
+		t.Error("queried parent's turn against nested repo without error")
+	}
+
+	// gitStatus caches and refreshes immediately after pokeAt.
+	st, err := d.gitStatus(proto.GitParams{Dir: sub})
+	if err != nil || st.Files != 1 || st.Added != 1 {
+		t.Fatalf("sub status = %+v, %v", st, err)
+	}
+	os.WriteFile(filepath.Join(sub, "s.txt"), []byte("one\ntwo\nthree\n"), 0o644)
+	d.pokeAt(filepath.Join(sub, "s.txt"))
+	st, err = d.gitStatus(proto.GitParams{Dir: sub})
+	if err != nil || st.Added != 2 {
+		t.Fatalf("sub status after poke = %+v, %v; want +2", st, err)
+	}
+}
+
+// A nested worktree can disappear while its diff is open. Both the tree
+// and the file hash can be valid in the parent, so neither pins the root.
+func TestGitRejectsGoneNestedWorktree(t *testing.T) {
+	parent := gitRepo(t)
+	sub := filepath.Join(parent, "sub")
+	// A linked worktree shares its objects with the parent. Moving its
+	// .git file leaves the cached GitDir and its stamp intact.
+	runGit(t, parent, "worktree", "add", "-q", "--detach", sub, "HEAD")
+	r, err := git.Open(t.Context(), sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := r.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPane(t)
+	d := p.d
+	d.panes = map[string]*pane{"p": p}
+	d.git = newGitFollow(d)
+	p.info.Dir = parent
+	p.info.Turn = &proto.Turn{Root: sub, Tree: tree}
+	for _, root := range []string{parent, sub} {
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := proto.GitParams{Pane: "p", Dir: sub, Base: git.BaseTurn, Path: "a.txt"}
+	shown, err := d.gitText(args)
+	if err != nil || shown.Old != "a\n" || shown.New != "changed\n" {
+		t.Fatalf("nested text = %+v, %v", shown, err)
+	}
+	if st, err := d.gitStatus(args); err != nil || st.Root != sub {
+		t.Fatalf("nested status = %+v, %v", st, err)
+	}
+	if err := os.Rename(filepath.Join(sub, ".git"), filepath.Join(t.TempDir(), "gitfile")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.gitStatus(args); err == nil {
+		t.Error("returned cached status after the worktree disappeared")
+	}
+	if _, err := d.gitChanges(proto.GitParams{Pane: "p", Dir: sub, Base: git.BaseHead}); err == nil {
+		t.Error("listed the enclosing worktree")
+	}
+	if _, err := d.gitText(args); err == nil {
+		t.Error("read the parent's file")
+	}
+	if _, err := d.gitPatch(args); err == nil {
+		t.Error("read the parent's patch")
+	}
+	write := proto.GitWriteParams{Pane: "p", Dir: sub, Base: git.BaseTurn, Path: args.Path, Hash: shown.Hash, Text: shown.Old}
+	if _, err := d.gitRevert(write); err == nil {
+		t.Error("reverted a file after its worktree disappeared")
+	}
+	for _, root := range []string{parent, sub} {
+		if b, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(b) != shown.New {
+			t.Errorf("file in %q after failed revert = %q, %v", root, b, err)
+		}
+	}
+}
+
+func TestNestedGitKeepsTrailingSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows paths do not end in a space")
+	}
+	parent := gitRepo(t)
+	other := filepath.Join(parent, "lib")
+	sub := other + " "
+	for _, dir := range []string{other, sub} {
+		runGit(t, parent, "init", "-q", dir)
+		runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "first")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(dir), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := new(Daemon)
+	args := proto.GitParams{Dir: sub, Base: git.BaseHead, Path: "a.txt"}
+	if st, err := d.gitStatus(args); err != nil || st.Root != sub {
+		t.Errorf("status = %+v, %v", st, err)
+	}
+	if changes, err := d.gitChanges(args); err != nil || changes.Root != sub {
+		t.Errorf("changes = %+v, %v", changes, err)
+	}
+	if txt, err := d.gitText(args); err != nil || txt.New != sub {
+		t.Errorf("text = %+v, %v", txt, err)
+	}
+	runGit(t, sub, "init", "-q", "inner")
+	if repos, err := d.gitRepos(proto.GitReposParams{Dir: sub}); err != nil || len(repos.Repos) != 1 || repos.Repos[0].Root != filepath.Join(sub, "inner") {
+		t.Errorf("nested repos = %+v, %v", repos, err)
 	}
 }

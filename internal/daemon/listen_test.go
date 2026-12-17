@@ -154,6 +154,9 @@ func TestTailnetListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	if !c.Welcome.NestedGit {
+		t.Error("control connection did not advertise nested Git support")
+	}
 	var st proto.State
 	if err := c.Call("state", nil, &st); err != nil || len(st.Projects) != 1 {
 		t.Errorf("state %+v, %v", st, err)

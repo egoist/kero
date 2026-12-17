@@ -968,3 +968,21 @@ func TestSaveRefusesAValueWithALineBreak(t *testing.T) {
 		t.Errorf("the environment = %q, want none", back.Env)
 	}
 }
+
+func TestHideAddedSubreposRoundTrip(t *testing.T) {
+	if Default().HideAddedSubrepos {
+		t.Fatal("HideAddedSubrepos defaults to true, want false")
+	}
+	s, probs := parse("hide-added-subrepos = true\n")
+	if len(probs) != 0 || !s.HideAddedSubrepos {
+		t.Fatalf("parse = %v, probs %v", s.HideAddedSubrepos, probs)
+	}
+	out := format(s, "")
+	if !strings.Contains(out, "hide-added-subrepos = true") {
+		t.Fatalf("format omitted hide-added-subrepos:\n%s", out)
+	}
+	back, probs := parse(out)
+	if len(probs) != 0 || !back.HideAddedSubrepos {
+		t.Fatalf("round-trip = %v, probs %v", back.HideAddedSubrepos, probs)
+	}
+}

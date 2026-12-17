@@ -64,6 +64,8 @@ var (
 	copyIcon         = glyph("f7-doc-on-doc")
 	linkIcon         = glyph("f7-arrow-up-right")
 	editIcon         = glyph("f7-pencil")
+	eyeIcon          = icon(`<path d="M1.5 8s2.5-4.25 6.5-4.25S14.5 8 14.5 8s-2.5 4.25-6.5 4.25S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.85"/>`)
+	eyeOffIcon       = icon(`<path d="M2.5 2.5l11 11"/><path d="M6.6 3.9A7.1 7.1 0 0 1 8 3.75c4 0 6.5 4.25 6.5 4.25a11.3 11.3 0 0 1-2.15 2.6"/><path d="M9.4 12.1c-.45.1-.92.15-1.4.15-4 0-6.5-4.25-6.5-4.25a11.3 11.3 0 0 1 2.75-3"/>`)
 	archiveIcon      = icon(`<rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>`)
 )
 

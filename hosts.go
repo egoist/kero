@@ -61,6 +61,15 @@ type host struct {
 
 func (h *host) remote() bool { return h.name != "" }
 
+// gitClient leaves a pane's ordinary Git operations available on older
+// daemons, which would silently run a nested request in the pane's repo.
+func (h *host) gitClient(dir string) *client.Client {
+	if dir != "" && h.cl != nil && !h.cl.Welcome.NestedGit {
+		return nil
+	}
+	return h.cl
+}
+
 // dialer opens connections to the host's kerod: this machine's socket,
 // or a remote host's connection, never this machine's for a host the app
 // lost.

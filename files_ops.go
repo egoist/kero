@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"path"
 	"runtime"
 	"strings"
@@ -139,6 +140,7 @@ func (a *App) commitName() {
 				return
 			}
 			fs.gen++ // the folders list anew
+			a.invalidateChanges()
 			switch e.op {
 			case editRename:
 				a.renamed(h, e.path, to, e.oldRel, rel)
@@ -246,6 +248,7 @@ func (a *App) deleteEntry(h *host, it fileItem) {
 				return
 			}
 			a.side.files.gen++
+			a.invalidateChanges()
 			// A file a viewer shows is gone: read anew, it says so.
 			for _, v := range a.side.views {
 				if fv := v.file; fv != nil && a.hostOf(fv.pane) == h && (fv.path == it.path || withinDir(fv.path, it.path)) {
@@ -279,6 +282,12 @@ func (a *App) entryMenu(m *ui.Menu, s *proto.Session, pane string, it fileItem) 
 		a.copyText = it.rel
 	}
 	m.Separator()
+	if it.Repo && a.set.GitStatus && h.gitClient(it.path) != nil {
+		if m.Item(locales.GitShowChanges()).Chosen() {
+			a.selectChangesRepo(s, cmp.Or(it.RepoRoot, it.path))
+		}
+		m.Separator()
+	}
 	if m.Item(locales.FilesSendToAgent()).Chosen() {
 		a.insertPath(s.ID, pane, fileDrag{host: h.name, path: it.path})
 	}

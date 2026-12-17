@@ -178,6 +178,7 @@ func (a *App) saveText(t editTarget, force bool, done func(ok bool)) {
 				if t.buf.Version() == v {
 					t.buf.MarkSaved()
 				}
+				a.invalidateChanges()
 				done(true)
 			}
 		})

@@ -775,6 +775,7 @@ func (d *Daemon) serveHello(conn net.Conn, r *bufio.Reader, line []byte, id iden
 	case "attach":
 		d.serveAttach(conn, r, hello, welcome)
 	default:
+		welcome.NestedGit = true
 		json.NewEncoder(conn).Encode(welcome)
 		d.serveControl(conn, r)
 	}

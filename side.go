@@ -115,12 +115,51 @@ type changesState struct {
 	picked     string
 	current    string
 	reveal     string
+	// gen counts the times the Changes tab came to show or a file was
+	// changed, refreshing discovered sub-repositories and the selected
+	// sub-repository's status.
+	gen                 int
+	shownTab, showedTab bool
+	// repos caches nested git repositories under each host+dir; pickedRepo
+	// holds the persistent chosen repository root per host+dir (bound
+	// directly by SelectBase); subInfo caches the latest GitInfo of a
+	// selected sub-repository by host+root.
+	repos      map[string]*repoList
+	pickedRepo map[string]*repoChoice
+	subInfo    map[string]*subGit
+	// filtered caches the last list with added sub-repositories hidden so
+	// changesTree's treeOf pointer stays stable between frames.
+	filteredOf *proto.GitChanges
+	filtered   *proto.GitChanges
+}
+
+type repoList struct {
+	repos   []proto.GitRepo
+	busy    bool
+	stamp   string
+	gen     int
+	tried   time.Time // throttle retries even when the scan failed
+	fetched time.Time // last successful scan, compared with subGit.fetched
+}
+
+type repoChoice struct {
+	root   string
+	manual bool // selected from the Files tab, kept even if outside scan depth
+}
+
+type subGit struct {
+	info    *proto.GitInfo
+	busy    bool
+	gen     int
+	tried   time.Time
+	fetched time.Time
 }
 
 // sideFile is a changed file's diff since a base, whose new side the
 // user edits.
 type sideFile struct {
 	pane, base string
+	dir        string // explicit worktree for a nested repository
 	scope      string // the list of changes it belongs to: a worktree's, or a turn's
 	root       string // the worktree's, on the host
 	host       string // the host's name, "" for this machine: as it was asked of
@@ -131,6 +170,7 @@ type sideFile struct {
 	hash       string            // the file's on disk, as d shows it
 	text       proto.GitText     // what came of it last, but its text
 	stamp      string            // the worktree's stamp it was fetched at
+	gen        int               // changesState.gen at the last request
 	busy       bool
 	writing    bool
 	err        string
@@ -445,24 +485,23 @@ func (a *App) showRightButton(c *ui.Context, pal *palette) {
 
 // --- the Changes tab ---
 
-// changesPanes returns the panes the Changes tab is of: the one the user
-// is in, whose worktree it shows, and the one of the session whose agent
-// last started a turn, the user's first, nil for none.
-func (a *App) changesPanes(s *proto.Session) (here, turn *proto.Pane) {
-	here = withGit(s, s.PaneByID(a.focusOf(s)))
-	if here == nil {
-		return nil, nil
-	}
-	if here.Turn != nil {
-		return here, here
-	}
+// changesTurn prefers the focused pane's turn, then the most recent one
+// in the selected worktree. With no repository, a turn can stand alone.
+func changesTurn(h *host, s *proto.Session, here *proto.Pane, root string) *proto.Pane {
+	var turn *proto.Pane
 	for i := range s.Panes {
 		p := &s.Panes[i]
-		if p.Turn != nil && (turn == nil || p.Turn.At > turn.Turn.At) {
+		if p.Turn == nil || root != "" && !sameHostPath(h, p.Turn.Root, root) {
+			continue
+		}
+		if p.ID == here.ID {
+			return here
+		}
+		if turn == nil || p.Turn.At > turn.Turn.At {
 			turn = p
 		}
 	}
-	return here, turn
+	return turn
 }
 
 // withGit is a pane with its worktree, as kerod last told it; for one it
@@ -497,17 +536,148 @@ func withinDir(dir, root string) bool {
 	return strings.HasPrefix(dir, root+"/") || strings.HasPrefix(dir, root+`\`)
 }
 
-// changesDir is the worktree the Changes tab lists: the agent's where it
-// shows its turn, else the one of the pane the user is in; "" for none.
-func (a *App) changesDir(s *proto.Session) string {
-	here, turn := a.changesPanes(s)
-	switch {
-	case turn != nil && (a.side.changes.base == git.BaseTurn || here.Git == nil):
-		return turn.Turn.Root
-	case here != nil && here.Git != nil:
-		return here.Git.Root
+// sameHostPath reports whether two non-empty paths on h are the same.
+func sameHostPath(h *host, a, b string) bool {
+	if a == "" || b == "" {
+		return false
 	}
-	return ""
+	if h != nil && h.windows() {
+		windowsPath := func(p string) string {
+			return strings.TrimRight(strings.ReplaceAll(p, `\`, "/"), "/")
+		}
+		return strings.EqualFold(windowsPath(a), windowsPath(b))
+	}
+	return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+}
+
+// relHostPath writes target relative to base with slashes, or its basename
+// when outside base.
+func relHostPath(h *host, base, target string) string {
+	b := strings.TrimRight(base, `/\`)
+	if len(target) > len(b) && (target[len(b)] == '/' || target[len(b)] == '\\') {
+		head := target[:len(b)]
+		if head == b || h != nil && h.windows() && strings.EqualFold(head, b) {
+			return strings.ReplaceAll(target[len(b)+1:], `\`, "/")
+		}
+	}
+	return proto.DirName(target)
+}
+
+// changesRepos returns the selectable git repositories for a pane on h: the
+// pane's own worktree first (when in one), then discovered nested repositories,
+// plus an explicit selection from the Files tab if outside the scan depth.
+func (a *App) changesRepos(h *host, here *proto.Pane, baseRoot string) []proto.GitRepo {
+	ch := &a.side.changes
+	var repos []proto.GitRepo
+	if here != nil && here.Git != nil && here.Git.Root != "" {
+		repos = append(repos, proto.GitRepo{Root: here.Git.Root, Branch: here.Git.Branch, Default: here.Git.Default})
+	}
+	if h.cl != nil && !h.cl.Welcome.NestedGit {
+		return repos
+	}
+	add := func(r proto.GitRepo, scanned time.Time) {
+		if r.Root == "" || slices.ContainsFunc(repos, func(o proto.GitRepo) bool { return sameHostPath(h, o.Root, r.Root) }) {
+			return
+		}
+		// A scan can be newer than the last time the user selected this
+		// repo. A newer status can also clear a branch on detached HEAD.
+		if sg := ch.subInfo[filesKey(h, r.Root)]; sg != nil && sg.info != nil && sg.fetched.After(scanned) {
+			r.Branch, r.Default = sg.info.Branch, sg.info.Default
+		} else if scanned.IsZero() {
+			// A manual selection outside the scan can have a list before
+			// its first status arrives.
+			if list := ch.lists[changesScopeRoot(h.name, r.Root, git.BaseHead)]; list != nil {
+				r.Branch, r.Default = list.Branch, list.Default
+			}
+		}
+		repos = append(repos, r)
+	}
+	key := filesKey(h, baseRoot)
+	rl := ch.repos[key]
+	if rl != nil {
+		for _, r := range rl.repos {
+			add(r, rl.fetched)
+		}
+	}
+	if pick := ch.pickedRepo[key]; pick != nil && pick.root != "" {
+		// Keep a selection picked from Files, or while the scan has not yet
+		// finished; once a finished scan no longer lists it, fall back.
+		if pick.manual || rl == nil || rl.busy || rl.fetched.IsZero() {
+			rel := relHostPath(h, baseRoot, pick.root)
+			if sameHostPath(h, baseRoot, pick.root) {
+				rel = ""
+			}
+			add(proto.GitRepo{Root: pick.root, Rel: rel}, time.Time{})
+		}
+	}
+	return repos
+}
+
+// activeRepo resolves the Changes tab's panes, selectable repositories, and
+// active repository for s.
+func (a *App) activeRepo(s *proto.Session) (here, turn *proto.Pane, h *host, baseRoot, repoKey string, repos []proto.GitRepo, active proto.GitRepo, isSub bool) {
+	here, baseRoot = a.filesRoot(s)
+	if here == nil {
+		return
+	}
+	h = a.hostOf(here.ID)
+	repoKey = filesKey(h, baseRoot)
+	repos = a.changesRepos(h, here, baseRoot)
+	if pick := a.side.changes.pickedRepo[repoKey]; pick != nil && pick.root != "" {
+		if i := slices.IndexFunc(repos, func(r proto.GitRepo) bool { return sameHostPath(h, r.Root, pick.root) }); i >= 0 {
+			active = repos[i]
+		}
+	}
+	if active.Root == "" && len(repos) > 0 {
+		active = repos[0]
+	}
+	isSub = active.Root != "" && (here.Git == nil || !sameHostPath(h, active.Root, here.Git.Root))
+	turn = changesTurn(h, s, here, active.Root)
+	return
+}
+
+// selectChangesRepo picks dir in the Changes tab for s and switches to it.
+func (a *App) selectChangesRepo(s *proto.Session, dir string) {
+	here, baseRoot := a.filesRoot(s)
+	if here == nil || baseRoot == "" || dir == "" {
+		return
+	}
+	h := a.hostOf(here.ID)
+	if h.cl != nil && !h.cl.Welcome.NestedGit {
+		return
+	}
+	key := filesKey(h, baseRoot)
+	ch := &a.side.changes
+	if ch.pickedRepo == nil {
+		ch.pickedRepo = map[string]*repoChoice{}
+	}
+	ch.pickedRepo[key] = &repoChoice{root: dir, manual: true}
+	a.invalidateChanges()
+	a.showTab(sideChanges)
+}
+
+// invalidateChanges marks discovered repositories and selected sub-repository
+// state stale so the next frame refreshes them.
+func (a *App) invalidateChanges() {
+	a.side.changes.gen++
+}
+
+// changesDir is the selected worktree, or the turn's when it stands alone.
+func (a *App) changesDir(s *proto.Session) string {
+	_, turn, _, _, _, _, active, _ := a.activeRepo(s)
+	if active.Root == "" && turn != nil {
+		return turn.Turn.Root
+	}
+	return active.Root
+}
+
+// changesScopeRoot names the Changes list for a repository root on a host.
+func changesScopeRoot(host, root, base string) string {
+	scope := root + "|" + base
+	if host == "" {
+		return scope
+	}
+	return host + "|" + scope
 }
 
 // changesScope names what the Changes tab lists for a pane since a base:
@@ -533,24 +703,21 @@ func changesScopeOn(host string, p *proto.Pane, base string) string {
 	return host + "|" + changesScope(p, base)
 }
 
-// changesPane is the pane whose changes the Changes tab shows for a
-// session: the one the user is in, or the one of its agent's turn.
-func changesPane(here, turn *proto.Pane, base string) *proto.Pane {
-	if base == git.BaseTurn {
-		return turn
-	}
-	return here
-}
-
 // changesScopeOf is the list of changes the Changes tab shows for a
-// session: its worktree's changes, or its turn's.
+// session: its worktree's changes, a selected sub-repository's, or its turn's.
 func (a *App) changesScopeOf(s *proto.Session) string {
-	here, turn := a.changesPanes(s)
-	pane := changesPane(here, turn, a.side.changes.base)
-	if pane == nil {
+	_, turn, h, _, _, _, active, _ := a.activeRepo(s)
+	base := a.side.changes.base
+	if turn != nil && (base == git.BaseTurn || active.Root == "") {
+		return changesScopeOn(h.name, turn, git.BaseTurn)
+	}
+	if active.Root == "" {
 		return ""
 	}
-	return changesScopeOn(a.hostOf(pane.ID).name, pane, a.side.changes.base)
+	if base == git.BaseTurn {
+		base = git.BaseHead
+	}
+	return changesScopeRoot(h.name, active.Root, base)
 }
 
 // gitStamp is what of a worktree's status changes its changes.
@@ -558,7 +725,27 @@ func gitStamp(g *proto.GitInfo) string {
 	if g == nil {
 		return ""
 	}
+	if g.AddedSubrepos > 0 {
+		return fmt.Sprint(g.Root, g.Head, g.Branch, g.Files, g.Added, g.Removed, g.AddedSubrepos)
+	}
 	return fmt.Sprint(g.Root, g.Head, g.Branch, g.Files, g.Added, g.Removed)
+}
+
+func isAddedSubrepo(f proto.GitFile) bool { return f.Subrepo && f.Status == "added" }
+
+func (ch *changesState) filterSubrepos(list *proto.GitChanges) *proto.GitChanges {
+	if ch.filteredOf == list && ch.filtered != nil {
+		return ch.filtered
+	}
+	cp := *list
+	cp.Files = make([]proto.GitFile, 0, len(list.Files))
+	for _, f := range list.Files {
+		if !isAddedSubrepo(f) {
+			cp.Files = append(cp.Files, f)
+		}
+	}
+	ch.filteredOf, ch.filtered = list, &cp
+	return &cp
 }
 
 // sessionWorking tells that an agent of the session works.
@@ -577,7 +764,14 @@ type changesFrame struct {
 	title, detail       string // why it lists nothing: git is off, no repository
 	bases, labels, tips []string
 	pane                *proto.Pane // whose worktree, or turn, it lists
+	dir                 string      // selected sub-repository root, "" for the pane's own
 	scope               string
+	fileStamp           string // worktree stamp for syncFiles (HEAD changes)
+	repoKey             string
+	repos               []proto.GitRepo
+	active              proto.GitRepo
+	isSub               bool
+	hasAddedSubrepos    bool
 	remote              bool              // the worktree is another machine's
 	list                *proto.GitChanges // nil until one comes
 	held                bool              // list is another base's, faded for a moment
@@ -598,14 +792,53 @@ func (a *App) changesFrameOf(c *ui.Context, s *proto.Session) *changesFrame {
 	cf := &changesFrame{}
 	a.side.cf = cf
 	ch := &a.side.changes
-	here, turn := a.changesPanes(s)
+	if !ch.showedTab {
+		ch.gen++
+	}
+	ch.shownTab, ch.showedTab = true, true
 	if !a.set.GitStatus {
 		cf.title, cf.detail = locales.ChangesGitOff(), locales.ChangesGitOffDetail()
 		return cf
 	}
-	if here == nil || here.Git == nil && turn == nil {
+	here, turn, h, baseRoot, repoKey, repos, active, isSub := a.activeRepo(s)
+	if here == nil {
 		cf.title, cf.detail = locales.ChangesNoRepo(), locales.ChangesNoRepoDetail()
 		return cf
+	}
+	working := sessionWorking(s)
+	if baseRoot != "" && h.gitClient(baseRoot) != nil {
+		parentStamp := gitStamp(here.Git)
+		rl := ch.repos[repoKey]
+		reposStep := 60 * time.Second
+		if working {
+			reposStep = 10 * time.Second
+		}
+		if rl == nil || !rl.busy && (rl.stamp != parentStamp || rl.gen != ch.gen || time.Since(rl.tried) > reposStep) {
+			a.fetchRepos(h, baseRoot, parentStamp)
+		}
+	}
+	if active.Root == "" && turn == nil {
+		cf.title, cf.detail = locales.ChangesNoRepo(), locales.ChangesNoRepoDetail()
+		return cf
+	}
+	cf.repoKey, cf.repos, cf.active, cf.isSub = repoKey, repos, active, isSub
+
+	activeGit := here.Git
+	if isSub {
+		activeGit = nil
+		subKey := filesKey(h, active.Root)
+		sg := ch.subInfo[subKey]
+		subStep := 10 * time.Second
+		if working {
+			subStep = 4 * time.Second
+		}
+		if h.gitClient(active.Root) != nil && (sg == nil || !sg.busy && (sg.gen != ch.gen || time.Since(sg.tried) > subStep)) {
+			a.fetchSubStatus(h, active.Root)
+		}
+		c.After(subStep)
+		if sg != nil {
+			activeGit = sg.info
+		}
 	}
 
 	// The bases this worktree offers, and the one shown: the agent's turn
@@ -613,31 +846,40 @@ func (a *App) changesFrameOf(c *ui.Context, s *proto.Session) *changesFrame {
 	if turn != nil {
 		cf.bases, cf.labels, cf.tips = append(cf.bases, git.BaseTurn), append(cf.labels, locales.ChangesTurn()), append(cf.tips, locales.ChangesTurnTip())
 	}
-	if here.Git != nil {
+	if active.Root != "" {
 		cf.bases, cf.labels, cf.tips = append(cf.bases, git.BaseHead), append(cf.labels, locales.ChangesUncommitted()), append(cf.tips, locales.ChangesUncommittedTip())
-		if d := here.Git.Default; d != "" {
-			cf.bases, cf.labels, cf.tips = append(cf.bases, git.BaseBranch), append(cf.labels, locales.ChangesBranch()), append(cf.tips, locales.ChangesBranchTip(d))
+		if def := active.Default; def != "" {
+			cf.bases, cf.labels, cf.tips = append(cf.bases, git.BaseBranch), append(cf.labels, locales.ChangesBranch()), append(cf.tips, locales.ChangesBranchTip(def))
 		}
 	}
 	if !slices.Contains(cf.bases, ch.base) {
 		ch.base = cf.bases[0]
 	}
-	pane := changesPane(here, turn, ch.base)
-	// The list is of a worktree, not of a pane: the panes the user moves
-	// between in one show it as it was, scrolled where it was. A turn's is
-	// of its snapshot.
-	scope := changesScopeOn(a.hostOf(pane.ID).name, pane, ch.base)
-	stamp := gitStamp(pane.Git)
-	if pane.Turn != nil && ch.base == git.BaseTurn {
+	pane := here
+	root := active.Root
+	scope := changesScopeRoot(h.name, root, ch.base)
+	if ch.base == git.BaseTurn {
+		pane, root = turn, turn.Turn.Root
+		scope = changesScopeOn(h.name, turn, ch.base)
+	}
+	dir := ""
+	fileStamp := gitStamp(activeGit)
+	if isSub {
+		dir = active.Root
+		fileStamp = fmt.Sprintf("%d|%s", ch.gen, fileStamp)
+	} else if active.Root == "" {
+		fileStamp = gitStamp(pane.Git)
+	}
+	stamp := fileStamp
+	if ch.base == git.BaseTurn {
 		stamp += "|" + pane.Turn.Tree
 	}
-	working := sessionWorking(s)
 	// The list follows the worktree: as its status changes, and every few
 	// seconds while an agent works in the session, as a file can change
 	// without its count of lines.
 	stale := scope != ch.scope || stamp != ch.stamp || working && time.Since(ch.fetched) > 5*time.Second
-	if stale && !ch.busy && a.hostOf(pane.ID).cl != nil {
-		a.fetchChanges(scope, stamp, pane.ID, ch.base)
+	if stale && !ch.busy {
+		a.fetchChanges(scope, stamp, root, proto.GitParams{Pane: pane.ID, Base: ch.base, Dir: dir})
 	}
 	if working {
 		c.After(5 * time.Second)
@@ -648,19 +890,26 @@ func (a *App) changesFrameOf(c *ui.Context, s *proto.Session) *changesFrame {
 	// rather than blink away.
 	if scope != ch.shown {
 		ch.shown, ch.switched = scope, c.Now()
+		ch.focus = nil // Save and Find only act on the current list.
 	}
 	list, current := ch.res, ch.res != nil && ch.scope == scope
 	if !current && ch.lists[scope] != nil {
 		list, current = ch.lists[scope], true
 	}
-	held := !current && list != nil && c.Now().Sub(ch.switched) < 400*time.Millisecond
+	held := !current && list != nil && sameHostPath(h, list.Root, root) && c.Now().Sub(ch.switched) < 400*time.Millisecond
 	if !current && !held {
 		list = nil
 	}
 	if held {
 		c.After(400 * time.Millisecond)
 	}
-	cf.pane, cf.scope, cf.list, cf.held = pane, scope, list, held
+	if list != nil && !held {
+		cf.hasAddedSubrepos = slices.ContainsFunc(list.Files, isAddedSubrepo)
+	}
+	if list != nil && a.set.HideAddedSubrepos && slices.ContainsFunc(list.Files, isAddedSubrepo) {
+		list = ch.filterSubrepos(list)
+	}
+	cf.pane, cf.dir, cf.scope, cf.fileStamp, cf.list, cf.held = pane, dir, scope, fileStamp, list, held
 	cf.remote = pane != nil && a.hostOf(pane.ID).remote()
 	return cf
 }
@@ -706,14 +955,34 @@ func (a *App) changesSide(c *ui.Context, pal *palette, s *proto.Session) {
 		return
 	}
 	list := cf.list
+	showPicker := len(cf.repos) > 1 || len(cf.repos) == 1 && cf.isSub
+	showHide := cf.hasAddedSubrepos || !cf.isSub && len(cf.repos) > 1 && a.set.HideAddedSubrepos
 	ui.Column(c.Key("bases")).Shrink(0).Padding(0, 12, 6, 12).Gap(6).AlignItems(ui.Stretch).Children(func() {
+		if showPicker {
+			ui.Row(c.Key("repo-bar")).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
+				if len(cf.repos) > 1 {
+					a.repoPopup(c, pal, cf)
+				} else {
+					a.repoTag(c, pal, cf)
+				}
+				if showHide {
+					a.hideSubreposButton(c, pal)
+				}
+				if cf.isSub {
+					iconButton(c, "refresh-changes", reloadIcon, locales.ChangesRefresh(), pal, a.invalidateChanges)
+				}
+			})
+		}
 		if len(cf.bases) > 1 {
 			segmentedIn(c, "base", &ch.base, cf.bases, cf.labels, true)
 		}
 		i := slices.Index(cf.bases, ch.base)
 		ui.Row(c).Height(28).Gap(8).AlignItems(ui.Center).Children(func() {
 			if list == nil || len(list.Files) == 0 {
-				ui.Text(c, cf.tips[i]).FontSize(12.5).TextColor(pal.textFaint).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(cf.tips[i])
+				ui.Text(c, cf.tips[i]).FontSize(12.5).TextColor(pal.textFaint).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Tooltip(cf.tips[i])
+				if !showPicker && showHide {
+					a.hideSubreposButton(c, pal)
+				}
 				return
 			}
 			added, removed := 0, 0
@@ -726,6 +995,9 @@ func (a *App) changesSide(c *ui.Context, pal *palette, s *proto.Session) {
 				ui.Text(c, locales.ChangesSince(list.BaseName)).FontSize(12.5).TextColor(pal.textFaint).SingleLine().Ellipsis("…").MinWidth(0)
 			}
 			ui.Spacer(c)
+			if !showPicker && showHide {
+				a.hideSubreposButton(c, pal)
+			}
 			if v := a.viewOf(s); v == nil || v.kind != sideChanges {
 				iconButton(c, "show-diffs", diffIcon, locales.ChangesShowDiffs(), pal, func() {
 					a.openView(s, sideChanges, nil)
@@ -784,7 +1056,7 @@ func (a *App) changesViewer(c *ui.Context, pal *palette, s *proto.Session, width
 	}
 	res, scope := cf.list, cf.scope
 	if !cf.held {
-		a.syncFiles(c, scope, cf.pane, res.Root, res.Files)
+		a.syncFiles(c, scope, cf.pane, cf.dir, cf.fileStamp, res.Root, res.Files)
 	}
 	if ch.places == nil {
 		ch.places = map[string]*ui.ListState{}
@@ -866,10 +1138,10 @@ const (
 
 // syncFiles keeps the diffs of a list's files: it asks for the text of
 // each file shown that has none yet, a few at a time, and again of one
-// whose change the list counts anew (Known, so that kerod sends only what
-// changed), or of every one as the worktree's HEAD moves; the new side
-// not of one the user edited (showText).
-func (a *App) syncFiles(c *ui.Context, scope string, pane *proto.Pane, root string, files []proto.GitFile) {
+// whose change the list counts anew or on refresh (Known, so that kerod
+// sends only what changed), or of every one as the worktree's HEAD moves.
+// The new side keeps the user's edits (showText).
+func (a *App) syncFiles(c *ui.Context, scope string, pane *proto.Pane, dir, stamp, root string, files []proto.GitFile) {
 	ch := &a.side.changes
 	if ch.files == nil || len(ch.files) > 400 {
 		// Keeping those with edits to save.
@@ -881,7 +1153,6 @@ func (a *App) syncFiles(c *ui.Context, scope string, pane *proto.Pane, root stri
 		}
 		ch.files = kept
 	}
-	stamp := gitStamp(pane.Git)
 	asking := 0
 	for _, sf := range ch.files {
 		if sf.busy {
@@ -892,14 +1163,14 @@ func (a *App) syncFiles(c *ui.Context, scope string, pane *proto.Pane, root stri
 		key := scope + "|" + f.Path
 		sf := ch.files[key]
 		if sf == nil {
-			sf = &sideFile{pane: pane.ID, base: ch.base, scope: scope, f: f}
+			sf = &sideFile{pane: pane.ID, base: ch.base, dir: dir, scope: scope, f: f}
 			ch.files[key] = sf
 		}
 		// The pane of the list now: the one it was asked for before may
 		// be gone, with the session it was in, and the diff is asked of
 		// the pane that is in the worktree now.
-		sf.pane, sf.host, sf.root = pane.ID, a.hostOf(pane.ID).name, root
-		if a.fileCollapsed(scope, f) || sf.busy || sf.writing || a.hostOf(pane.ID).cl == nil {
+		sf.pane, sf.dir, sf.host, sf.root = pane.ID, dir, a.hostOf(pane.ID).name, root
+		if a.fileCollapsed(scope, f) || sf.busy || sf.writing || a.hostOf(pane.ID).gitClient(dir) == nil {
 			continue
 		}
 		known := sf.hash
@@ -908,7 +1179,7 @@ func (a *App) syncFiles(c *ui.Context, scope string, pane *proto.Pane, root stri
 			known = "" // never shown
 		case sf.stamp != stamp && sf.base != git.BaseTurn:
 			known = "" // HEAD moved: the base's text too
-		case sf.f != f:
+		case sf.f != f || sf.gen != ch.gen:
 		default:
 			continue
 		}
@@ -917,7 +1188,7 @@ func (a *App) syncFiles(c *ui.Context, scope string, pane *proto.Pane, root stri
 			return
 		}
 		asking++
-		sf.f, sf.stamp = f, stamp
+		sf.f, sf.stamp, sf.gen = f, stamp, ch.gen
 		a.fetchFile(sf, known)
 	}
 }
@@ -1064,36 +1335,253 @@ func (a *App) sectionNote(c *ui.Context, pal *palette, text string) {
 	ui.Text(c, text).FontSize(12.5).TextColor(pal.textMuted).Padding(10, 12).LineHeight(1.4)
 }
 
+// repoLabel names a repository entry in the Changes sidebar's picker.
+func repoLabel(r proto.GitRepo) string {
+	if r.Rel == "" {
+		return locales.ChangesRootRepo(proto.DirName(r.Root))
+	}
+	return r.Rel
+}
+
+// repoPopup chooses which git repository the Changes tab displays, binding a
+// persistent repoChoice entry per workspace root.
+func (a *App) repoPopup(c *ui.Context, pal *palette, cf *changesFrame) {
+	ch := &a.side.changes
+	if ch.pickedRepo == nil {
+		ch.pickedRepo = map[string]*repoChoice{}
+	}
+	h := a.hostOf(cf.pane.ID)
+	pick := ch.pickedRepo[cf.repoKey]
+	if pick == nil {
+		pick = &repoChoice{root: cf.active.Root}
+		ch.pickedRepo[cf.repoKey] = pick
+	} else if pick.root == "" || !slices.ContainsFunc(cf.repos, func(r proto.GitRepo) bool { return sameHostPath(h, r.Root, pick.root) }) {
+		pick.root = cf.active.Root
+	}
+	key := "repo-" + cf.repoKey
+	sel := ui.SelectBase(c.Key(key), &pick.root)
+	open := sel.Open()
+	if sel.Trigger.Changed() {
+		pick.manual = false
+	}
+	tint := pal.text.Alpha(0.055)
+	if pal.dark {
+		tint = ui.RGBA(255, 255, 255, 0.07)
+	}
+	bg := tint
+	if open || sel.Trigger.Pressed() {
+		bg = tint.Mix(pal.text, 0.07)
+	} else if sel.Trigger.Hovered() {
+		bg = tint.Mix(pal.text, 0.035)
+	}
+	tip := h.shortDir(cf.active.Root)
+	if cf.active.Branch != "" {
+		tip += " (" + cf.active.Branch + ")"
+	}
+	trig := sel.Trigger.Grow(1).MinWidth(0).Height(26).Padding(0, 6, 0, 8).Gap(6).Radius(7).
+		AlignItems(ui.Center).Cursor(ui.CursorDefault).Label(locales.ChangesRepo()).Tooltip(tip)
+	trig.Background(trig.AnimateColor("bg", bg, ui.Animation{Duration: 110 * time.Millisecond}))
+	trig.Children(func() {
+		ui.Icon(c, branchIcon).Size(12, 12).TextColor(pal.textFaint).Shrink(0)
+		ui.Text(c, repoLabel(cf.active)).FontSize(12.5).TextColor(pal.text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+		ui.Icon(c, updownIcon).Size(14, 14).TextColor(pal.textMuted).Shrink(0)
+	})
+	const menuKey = "changes-repo"
+	var spot ui.Element
+	maxH := float32(0)
+	if open {
+		at := max(slices.IndexFunc(cf.repos, func(r proto.GitRepo) bool { return sameHostPath(h, r.Root, pick.root) }), 0)
+		spot, maxH = menuSpot(c, menuKey, trig.Bounds(), at, len(cf.repos))
+	}
+	sel.Popup(func(panel ui.Element) {
+		menuPanel(panel, pal).AttachTo(spot, ui.AnchorTopLeft, ui.AnchorTopLeft).MaxWidth(340)
+		menuWidths[menuKey] = panel.Bounds().W
+		over := panel.Hovered()
+		ui.Scroll(c.Key("items")).MaxHeight(maxH - 2*menuPad).Children(func() {
+			for _, r := range cf.repos {
+				item := sel.Item(r.Root)
+				cur := sameHostPath(h, r.Root, pick.root)
+				hi := item.Highlighted() && (item.Hovered() || !over && !cur)
+				repoMenuRow(c, item, repoLabel(r), r.Branch, cur, hi, pal)
+			}
+		})
+	})
+}
+
+func repoMenuRow(c *ui.Context, item ui.Element, label, branch string, current, highlighted bool, pal *palette) {
+	item.Height(menuItemH).Padding(0, 10, 0, 6).Gap(6).Radius(7).AlignItems(ui.Center)
+	fg, sub := pal.text, pal.textFaint
+	if highlighted {
+		item.Background(pal.accent)
+		fg = ui.Hex("#ffffff")
+		sub = fg.Alpha(0.8)
+	}
+	item.TextColor(fg).Children(func() {
+		mark := ui.Icon(c, checkIcon).Size(12, 12).Shrink(0)
+		if !current {
+			mark.Opacity(0)
+		}
+		ui.Text(c, label).FontSize(12.5).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+		if branch != "" {
+			ui.Text(c, branch).FontSize(11.5).TextColor(sub).SingleLine().Ellipsis("…").Shrink(1).MaxWidth(96)
+		}
+	})
+}
+
+// repoTag shows the single discovered sub-repository when the workspace folder
+// itself is not a git repository.
+func (a *App) repoTag(c *ui.Context, pal *palette, cf *changesFrame) {
+	h := a.hostOf(cf.pane.ID)
+	tip := h.shortDir(cf.active.Root)
+	if cf.active.Branch != "" {
+		tip += " (" + cf.active.Branch + ")"
+	}
+	ui.Row(c.Key("repo-tag")).Grow(1).MinWidth(0).Height(26).Padding(0, 4).Gap(6).AlignItems(ui.Center).Tooltip(tip).Children(func() {
+		ui.Icon(c, branchIcon).Size(12, 12).TextColor(pal.textFaint).Shrink(0)
+		ui.Text(c, repoLabel(cf.active)).FontSize(12.5).TextColor(pal.textMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+	})
+}
+
+// hideSubreposButton toggles HideAddedSubrepos directly from the Changes tab.
+func (a *App) hideSubreposButton(c *ui.Context, pal *palette) {
+	hide := a.set.HideAddedSubrepos
+	svg, label := eyeIcon, locales.ChangesHideAddedSubrepos()
+	if hide {
+		svg, label = eyeOffIcon, locales.ChangesShowAddedSubrepos()
+	}
+	b := ui.ButtonBase(c.Key("hide-subrepos")).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label)
+	fg := pal.textMuted
+	switch {
+	case hide:
+		fg = pal.text
+		b.Background(pal.rowSelected)
+		if b.Hovered() {
+			b.Background(pal.rowHover)
+		}
+	case b.Pressed():
+		b.Background(pal.rowHover.Alpha(0.12))
+	case b.Hovered():
+		b.Background(pal.rowHover)
+		fg = pal.text
+	}
+	b.TextColor(fg).Children(func() { ui.Icon(c, svg).Size(15, 15) })
+	if b.Clicked() {
+		set := a.set
+		set.HideAddedSubrepos = !hide
+		a.applySettings(set)
+	}
+}
+
+// fetchRepos asks kerod for nested git repositories under dir.
+func (a *App) fetchRepos(h *host, dir, stamp string) {
+	ch := &a.side.changes
+	if ch.repos == nil || len(ch.repos) > 64 {
+		ch.repos = map[string]*repoList{}
+	}
+	key := filesKey(h, dir)
+	rl := ch.repos[key]
+	if rl == nil {
+		rl = &repoList{}
+		ch.repos[key] = rl
+	}
+	rl.busy = true
+	gen, cl, started := ch.gen, h.cl, time.Now()
+	go func() {
+		var res proto.GitRepos
+		err := cl.Call("git.repos", proto.GitReposParams{Dir: dir}, &res)
+		a.update(func() {
+			rl.busy = false
+			if h.cl != cl || ch.gen != gen {
+				return
+			}
+			rl.tried, rl.stamp, rl.gen = time.Now(), stamp, gen
+			if err != nil {
+				return
+			}
+			rl.repos, rl.fetched = res.Repos, started
+			if pick := ch.pickedRepo[key]; pick != nil && pick.manual {
+				if i := slices.IndexFunc(res.Repos, func(r proto.GitRepo) bool { return sameHostPath(h, r.Root, pick.root) }); i >= 0 {
+					pick.root = res.Repos[i].Root
+					pick.manual = false
+				}
+			}
+		})
+	}()
+}
+
+// fetchSubStatus asks kerod for the latest GitInfo of a selected sub-repository.
+func (a *App) fetchSubStatus(h *host, dir string) {
+	ch := &a.side.changes
+	if ch.subInfo == nil || len(ch.subInfo) > 64 {
+		ch.subInfo = map[string]*subGit{}
+	}
+	key := filesKey(h, dir)
+	sg := ch.subInfo[key]
+	if sg == nil {
+		sg = &subGit{}
+		ch.subInfo[key] = sg
+	}
+	sg.busy = true
+	gen, cl, started := ch.gen, h.cl, time.Now()
+	go func() {
+		var info proto.GitInfo
+		err := cl.Call("git.status", proto.GitParams{Dir: dir}, &info)
+		a.update(func() {
+			sg.busy = false
+			if h.cl != cl || ch.gen != gen {
+				return
+			}
+			sg.tried, sg.gen = time.Now(), gen
+			if err == nil && sameHostPath(h, dir, info.Root) {
+				sg.info, sg.fetched = &info, started
+			} else {
+				sg.info = nil
+			}
+		})
+	}()
+}
+
 // fetchChanges asks kerod for the list of a pane's changes since a base.
-func (a *App) fetchChanges(scope, stamp, pane, base string) {
+func (a *App) fetchChanges(scope, stamp, root string, params proto.GitParams) {
+	h := a.hostOf(params.Pane)
+	cl := h.gitClient(params.Dir)
+	if cl == nil {
+		return
+	}
 	ch := &a.side.changes
 	ch.busy, ch.since = true, time.Now()
 	if ch.scope != scope {
 		ch.err = ""
 	}
-	cl := a.hostOf(pane).cl
-	if cl == nil {
-		ch.busy = false
-		return
-	}
 	go func() {
 		var res proto.GitChanges
-		err := cl.Call("git.changes", proto.GitParams{Pane: pane, Base: base}, &res)
+		err := cl.Call("git.changes", params, &res)
 		a.update(func() {
-			ch.busy, ch.fetched = false, time.Now()
-			ch.scope, ch.stamp = scope, stamp
-			if err != nil {
-				ch.res, ch.err = nil, err.Error()
-				delete(ch.lists, scope)
-				return
+			ch.busy = false
+			if h.cl == cl {
+				ch.fetched, ch.scope, ch.stamp = time.Now(), scope, stamp
+				ch.storeChanges(h, root, &res, err)
 			}
-			ch.res, ch.err = &res, ""
-			if ch.lists == nil || len(ch.lists) > 12 {
-				ch.lists = map[string]*proto.GitChanges{}
-			}
-			ch.lists[scope] = &res
 		})
 	}()
+}
+
+// storeChanges only caches the worktree requested. A mismatched list
+// would also give the diff editor the wrong root for saving files.
+func (ch *changesState) storeChanges(h *host, root string, res *proto.GitChanges, err error) {
+	if err == nil && !sameHostPath(h, root, res.Root) {
+		err = fmt.Errorf("git.changes returned worktree %q, expected %q", res.Root, root)
+	}
+	if err != nil {
+		ch.res, ch.err = nil, err.Error()
+		delete(ch.lists, ch.scope)
+		return
+	}
+	ch.res, ch.err = res, ""
+	if ch.lists == nil || len(ch.lists) > 12 {
+		ch.lists = map[string]*proto.GitChanges{}
+	}
+	ch.lists[ch.scope] = res
 }
 
 // statusBadge is a file's change as a letter in its color: A added, M
@@ -1179,16 +1667,26 @@ func (a *App) sideMessage(c *ui.Context, pal *palette, title, detail string) {
 // the hash of the text shown, which kerod then sends again only when it
 // changed.
 func (a *App) fetchFile(sf *sideFile, known string) {
-	cl := a.hostOf(sf.pane).cl
+	h := a.hostOf(sf.pane)
+	cl := h.gitClient(sf.dir)
 	if cl == nil {
 		return
+	}
+	// syncFiles may rebind this diff to another pane on the next frame.
+	params := proto.GitParams{
+		Pane: sf.pane, Base: sf.base, Dir: sf.dir,
+		Path: sf.f.Path, OldPath: sf.f.OldPath, Known: known,
 	}
 	sf.busy = true
 	go func() {
 		var t proto.GitText
-		err := cl.Call("git.file", proto.GitParams{Pane: sf.pane, Base: sf.base, Path: sf.f.Path, OldPath: sf.f.OldPath, Known: known}, &t)
+		err := cl.Call("git.file", params, &t)
 		a.update(func() {
 			sf.busy = false
+			if h.cl != cl {
+				sf.gen = -1 // ask the new connection
+				return
+			}
 			if err != nil {
 				sf.err = err.Error()
 				return
@@ -1388,15 +1886,19 @@ func hunkButton(c *ui.Context, key string, svg *ui.SVG, label, tip string, pal *
 // changed, to the file, through kerod, which writes it only as the file
 // was shown: one changed meanwhile is shown anew instead.
 func (a *App) writeBack(sf *sideFile) {
-	cl := a.hostOf(sf.pane).cl
+	cl := a.hostOf(sf.pane).gitClient(sf.dir)
 	if cl == nil {
 		return
 	}
-	text, v := bufferText(sf.d.New), sf.d.New.Version()
+	params := proto.GitWriteParams{
+		Pane: sf.pane, Base: sf.base, Dir: sf.dir,
+		Path: sf.f.Path, OldPath: sf.f.OldPath, Hash: sf.hash, Text: bufferText(sf.d.New),
+	}
+	v := sf.d.New.Version()
 	sf.writing, sf.edits.saving = true, true
 	go func() {
 		var hash string
-		err := cl.Call("git.revert", proto.GitWriteParams{Pane: sf.pane, Base: sf.base, Path: sf.f.Path, OldPath: sf.f.OldPath, Hash: sf.hash, Text: text}, &hash)
+		err := cl.Call("git.revert", params, &hash)
 		a.update(func() {
 			sf.writing, sf.edits.saving = false, false
 			if err != nil {
@@ -1409,6 +1911,7 @@ func (a *App) writeBack(sf *sideFile) {
 			if sf.d.New.Version() == v {
 				sf.d.New.MarkSaved()
 			}
+			a.invalidateChanges()
 		})
 	}()
 }

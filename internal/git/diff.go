@@ -31,20 +31,68 @@ func (r Repo) Snapshot(ctx context.Context) (string, error) {
 	}
 	defer os.RemoveAll(dir)
 	index := filepath.Join(dir, "index")
-	if b, err := os.ReadFile(filepath.Join(r.GitDir, "index")); err == nil {
-		if err := os.WriteFile(index, b, 0o600); err != nil {
-			return "", err
-		}
+	srcIndex := filepath.Join(r.GitDir, "index")
+	if err := seedIndex(index, srcIndex); err != nil {
+		return "", err
 	}
 	env := []string{"GIT_INDEX_FILE=" + index}
-	if _, err := run(ctx, r.Root, env, "add", "--all", "--", "."); err != nil {
-		return "", err
+	if _, err := run(ctx, r.Root, env, "-c", "advice.addEmbeddedRepo=false", "add", "--all", "--", "."); err != nil {
+		// An untracked nested git repository with no commits yet causes
+		// git add to fail. Retry excluding any such unborn nested repos so
+		// the parent repository's own changes remain readable.
+		if ctx.Err() == nil {
+			if excludes := r.unbornNested(ctx); len(excludes) > 0 {
+				if seedErr := seedIndex(index, srcIndex); seedErr == nil {
+					args := append([]string{"-c", "advice.addEmbeddedRepo=false", "add", "--all", "--", "."}, excludes...)
+					if _, err2 := run(ctx, r.Root, env, args...); err2 == nil {
+						err = nil
+					} else {
+						err = err2
+					}
+				}
+			}
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	out, err := run(ctx, r.Root, env, "write-tree")
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// seedIndex initializes a temporary git index from src when present.
+func seedIndex(dst, src string) error {
+	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if b, err := os.ReadFile(src); err == nil {
+		return os.WriteFile(dst, b, 0o600)
+	}
+	return nil
+}
+
+// unbornNested returns literal exclude pathspecs for untracked nested git
+// repositories that have no HEAD commit yet.
+func (r Repo) unbornNested(ctx context.Context) []string {
+	out, err := run(ctx, r.Root, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil
+	}
+	var excludes []string
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if !strings.HasSuffix(entry, "/") {
+			continue
+		}
+		rel := strings.TrimSuffix(entry, "/")
+		full := filepath.Join(r.Root, filepath.FromSlash(rel))
+		if hasGit(full) && nestedUnborn(ctx, full) {
+			excludes = append(excludes, ":(exclude,literal)"+rel)
+		}
+	}
+	return excludes
 }
 
 // Bases a diff compares the working tree with.
@@ -105,6 +153,8 @@ type File struct {
 	Added   int
 	Removed int
 	Binary  bool
+	// Subrepo reports a nested git repository or submodule (mode 160000).
+	Subrepo bool
 }
 
 // Changes returns the files of the working tree changed since rev: a
@@ -117,7 +167,7 @@ func (r Repo) Changes(ctx context.Context, rev, now string) ([]File, error) {
 			return nil, err
 		}
 	}
-	out, err := run(ctx, r.Root, nil, "diff", "--no-ext-diff", "--no-textconv", "-M", "-z", "--name-status", rev, now)
+	out, err := run(ctx, r.Root, nil, "diff", "--no-ext-diff", "--no-textconv", "-M", "-z", "--raw", rev, now)
 	if err != nil {
 		return nil, err
 	}
@@ -125,11 +175,17 @@ func (r Repo) Changes(ctx context.Context, rev, now string) ([]File, error) {
 	byPath := map[string]int{}
 	fields := strings.Split(string(out), "\x00")
 	for i := 0; i+1 < len(fields); i++ {
-		code := fields[i]
-		if code == "" {
+		raw := fields[i]
+		if raw == "" {
 			continue
 		}
-		f := File{Path: fields[i+1]}
+		// Raw record: ":<srcMode> <dstMode> <srcOID> <dstOID> <status>[score]".
+		parts := strings.Fields(strings.TrimPrefix(raw, ":"))
+		if len(parts) < 5 {
+			continue
+		}
+		srcMode, dstMode, code := parts[0], parts[1], parts[4]
+		f := File{Path: fields[i+1], Subrepo: srcMode == "160000" || dstMode == "160000"}
 		i++
 		switch code[0] {
 		case 'A':

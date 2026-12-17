@@ -124,6 +124,8 @@ type (
 		Dir  bool   `json:"dir,omitempty"`
 		// Repo tells a directory that holds a git repository.
 		Repo bool `json:"repo,omitempty"`
+		// RepoRoot is its physical path when reached through a symlink.
+		RepoRoot string `json:"repoRoot,omitempty"`
 		// Ignored tells an entry git ignores, as FSListParams.Ignored
 		// asks.
 		Ignored bool `json:"ignored,omitempty"`

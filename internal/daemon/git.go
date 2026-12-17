@@ -28,6 +28,21 @@ type gitFollow struct {
 	poked map[string]bool        // directories whose worktree to refresh now
 	dirs  map[string]dirRepo     // the worktree of each directory, as last found
 	repos map[string]*repoStatus // by root
+
+	// subMu guards subs, the status cache for nested repositories queried
+	// on demand via git.status (separate from loop's repos to avoid racing).
+	subMu sync.Mutex
+	subs  map[string]subRepoStatus
+}
+
+// subRepoStatus is a snapshot of a nested repository's cached status, stored
+// by value so callers can inspect it after releasing subMu.
+type subRepoStatus struct {
+	repo  git.Repo
+	info  *proto.GitInfo
+	stamp string
+	at    time.Time
+	slow  int
 }
 
 // dirRepo is the worktree holding a directory, and when that was found.
@@ -59,7 +74,32 @@ const (
 )
 
 func newGitFollow(d *Daemon) *gitFollow {
-	return &gitFollow{d: d, wake: make(chan struct{}, 1), poked: map[string]bool{}, dirs: map[string]dirRepo{}, repos: map[string]*repoStatus{}}
+	return &gitFollow{
+		d:     d,
+		wake:  make(chan struct{}, 1),
+		poked: map[string]bool{},
+		dirs:  map[string]dirRepo{},
+		repos: map[string]*repoStatus{},
+		subs:  map[string]subRepoStatus{},
+	}
+}
+
+// pokeSub invalidates cached git.status entries overlapping root so edits
+// written through kerod refresh the selected sub-repository immediately.
+func (g *gitFollow) pokeSub(root string) {
+	if g == nil || root == "" {
+		return
+	}
+	g.subMu.Lock()
+	for k, rs := range g.subs {
+		if proto.Within(k, root) || proto.Within(root, k) ||
+			rs.repo.Root != "" && (proto.Within(rs.repo.Root, root) || proto.Within(root, rs.repo.Root)) {
+			rs.at = time.Time{}
+			rs.slow = 0
+			g.subs[k] = rs
+		}
+	}
+	g.subMu.Unlock()
 }
 
 // poke asks for the worktree of dir to be refreshed at once, as when a
@@ -259,17 +299,23 @@ func (g *gitFollow) refresh(rs *repoStatus, stamp string, now time.Time) {
 	rs.stamp = stamp
 	rs.failed = false
 	rs.slow = 0
-	info := &proto.GitInfo{
-		Root: rs.repo.Root, Branch: st.Branch, Head: st.Head, Upstream: st.Upstream,
-		Ahead: st.Ahead, Behind: st.Behind, Default: rs.repo.DefaultBranch(),
-		Files: st.Files, Added: st.Added, Removed: st.Removed, State: st.State,
-	}
+	info := gitInfoOf(rs.repo, st)
 	if rs.info == nil || *rs.info != *info {
 		rs.info = info
 	}
 	if rs.info.Branch != "" {
 		// The branch's ref joins the stamp once the branch is known.
 		rs.stamp = rs.repo.Stamp(st.Branch)
+	}
+}
+
+func gitInfoOf(r git.Repo, st git.Status) *proto.GitInfo {
+	return &proto.GitInfo{
+		Root: r.Root, Branch: st.Branch, Head: st.Head, Upstream: st.Upstream,
+		Ahead: st.Ahead, Behind: st.Behind, Default: r.DefaultBranch(),
+		Files: st.Files, Added: st.Added, Removed: st.Removed,
+		AddedSubrepos: st.AddedSubrepos, AddedSubrepoLines: st.AddedSubrepoLines,
+		State: st.State,
 	}
 }
 
@@ -305,25 +351,65 @@ func (g *gitFollow) snapshot(p *pane, dir string, at time.Time) {
 	g.d.changed()
 }
 
-// gitOf returns a pane's worktree and the revision of a base in it, with
-// what it is to show (git.Repo.Base).
-func (d *Daemon) gitOf(ctx context.Context, ref, base string) (*pane, git.Repo, string, string, error) {
-	pn := d.findPane(ref)
-	if pn == nil {
-		return nil, git.Repo{}, "", "", fmt.Errorf("no session or pane %q", ref)
+// sameDir reports whether a and b refer to the same directory, resolving
+// symlinks when needed.
+func sameDir(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if proto.Within(a, b) && proto.Within(b, a) {
+		return true
 	}
-	pn.mu.Lock()
-	dir, turn := pn.info.WorkDir(), pn.info.Turn
-	pn.mu.Unlock()
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		a = ra
+	}
+	if rb, err := filepath.EvalSymlinks(b); err == nil {
+		b = rb
+	}
+	return proto.Within(a, b) && proto.Within(b, a)
+}
+
+// openWorktree opens the worktree holding dir. For a selected root or a
+// turn, Git must not walk up to the parent if the checkout went away.
+func openWorktree(ctx context.Context, dir string, exact bool) (git.Repo, error) {
+	r, err := git.Open(ctx, dir)
+	if err == nil && exact && !sameDir(dir, r.Root) {
+		return git.Repo{}, fmt.Errorf("%q is no longer a worktree root", dir)
+	}
+	return r, err
+}
+
+// gitOf returns a pane's worktree (or wantDir's, when set) and the revision of
+// a base in it, with what it is to show (git.Repo.Base).
+func (d *Daemon) gitOf(ctx context.Context, ref, base, wantDir string) (*pane, git.Repo, string, string, error) {
+	var pn *pane
+	var dir string
+	var turn *proto.Turn
+	if ref != "" {
+		pn = d.findPane(ref)
+		if pn == nil {
+			return nil, git.Repo{}, "", "", fmt.Errorf("no session or pane %q", ref)
+		}
+		pn.mu.Lock()
+		dir, turn = pn.info.WorkDir(), pn.info.Turn
+		pn.mu.Unlock()
+	}
+	if wantDir != "" {
+		dir = hostPath(wantDir, dir)
+	}
+	if dir == "" {
+		return nil, git.Repo{}, "", "", errors.New("no session, pane or directory")
+	}
 	tree := ""
 	if base == git.BaseTurn {
 		if turn == nil {
 			return nil, git.Repo{}, "", "", errors.New("the pane's agent hasn't started a turn")
 		}
+		if wantDir != "" && !sameDir(dir, turn.Root) {
+			return nil, git.Repo{}, "", "", errors.New("the pane's turn is of another worktree")
+		}
 		// The turn's worktree, where the agent worked then.
 		dir, tree = turn.Root, turn.Tree
 	}
-	r, err := git.Open(ctx, dir)
+	r, err := openWorktree(ctx, dir, wantDir != "" || base == git.BaseTurn)
 	if err != nil {
 		return nil, git.Repo{}, "", "", err
 	}
@@ -331,11 +417,130 @@ func (d *Daemon) gitOf(ctx context.Context, ref, base string) (*pane, git.Repo, 
 	return pn, r, rev, name, err
 }
 
+// gitRepos lists nested git repositories under p.Dir (excluding p.Dir itself).
+func (d *Daemon) gitRepos(p proto.GitReposParams) (proto.GitRepos, error) {
+	if strings.TrimSpace(p.Dir) == "" {
+		return proto.GitRepos{}, nil
+	}
+	dir := hostPath(p.Dir, "")
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	clean := filepath.Clean(dir)
+	// Never scan a filesystem root or the home directory itself (which is huge
+	// and, on macOS, holds protected folders).
+	if clean == "" || filepath.Dir(clean) == clean {
+		return proto.GitRepos{}, nil
+	}
+	if home := proto.Home(); home != "" && sameDir(clean, home) {
+		return proto.GitRepos{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rels, err := git.Subrepos(ctx, clean)
+	if err != nil {
+		return proto.GitRepos{}, err
+	}
+	const maxRepos = 64
+	repos := make([]proto.GitRepo, 0, min(len(rels), maxRepos))
+	for _, rel := range rels {
+		if len(repos) >= maxRepos {
+			break
+		}
+		full := filepath.Join(clean, filepath.FromSlash(rel))
+		r, err := openWorktree(ctx, full, true)
+		if err != nil {
+			continue
+		}
+		repos = append(repos, proto.GitRepo{
+			Root:    r.Root,
+			Rel:     rel,
+			Branch:  r.Branch(),
+			Default: r.DefaultBranch(),
+		})
+	}
+	return proto.GitRepos{Repos: repos}, nil
+}
+
+// gitStatus returns the status of a repository (used when viewing a nested
+// repository selected in the sidebar), cached by git directory stamp.
+func (d *Daemon) gitStatus(p proto.GitParams) (proto.GitInfo, error) {
+	var dir string
+	if p.Pane != "" {
+		if pn := d.findPane(p.Pane); pn != nil {
+			pn.mu.Lock()
+			dir = pn.info.WorkDir()
+			pn.mu.Unlock()
+		}
+	}
+	if p.Dir != "" {
+		dir = hostPath(p.Dir, dir)
+	}
+	if dir == "" {
+		return proto.GitInfo{}, errors.New("no directory")
+	}
+	// Even a matching stamp can outlive a linked worktree's .git file.
+	// Resolve the root before trusting any cached status.
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	r, err := openWorktree(ctx, dir, p.Dir != "")
+	if err != nil {
+		return proto.GitInfo{}, err
+	}
+	var cached subRepoStatus
+	if d.git != nil {
+		d.git.subMu.Lock()
+		cached = d.git.subs[dir]
+		d.git.subMu.Unlock()
+	}
+	if cached.repo != r {
+		cached = subRepoStatus{repo: r}
+	}
+	now := time.Now()
+	branch := ""
+	if cached.info != nil {
+		branch = cached.info.Branch
+	}
+	stamp := r.Stamp(branch)
+	if cached.info != nil && !cached.at.IsZero() && stamp == cached.stamp &&
+		(now.Sub(cached.at) < gitWorkingStep || cached.slow >= 2) {
+		return *cached.info, nil
+	}
+	st, err := r.Status(ctx)
+	if err != nil {
+		if d.git != nil {
+			cached.at = now
+			if errors.Is(err, context.DeadlineExceeded) {
+				cached.slow++
+			}
+			d.git.storeSub(dir, cached)
+		}
+		return proto.GitInfo{}, err
+	}
+	info := gitInfoOf(r, st)
+	if info.Branch != branch {
+		stamp = r.Stamp(info.Branch)
+	}
+	if d.git != nil {
+		d.git.storeSub(dir, subRepoStatus{repo: r, info: info, stamp: stamp, at: now})
+	}
+	return *info, nil
+}
+
+func (g *gitFollow) storeSub(dir string, rs subRepoStatus) {
+	g.subMu.Lock()
+	if g.subs == nil || len(g.subs) > 64 {
+		g.subs = map[string]subRepoStatus{}
+	}
+	g.subs[dir] = rs
+	g.subMu.Unlock()
+}
+
 // gitChanges returns the files changed in a pane's worktree since a base.
 func (d *Daemon) gitChanges(p proto.GitParams) (proto.GitChanges, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, r, rev, name, err := d.gitOf(ctx, p.Pane, p.Base)
+	_, r, rev, name, err := d.gitOf(ctx, p.Pane, p.Base, p.Dir)
 	if err != nil {
 		return proto.GitChanges{}, err
 	}
@@ -343,9 +548,15 @@ func (d *Daemon) gitChanges(p proto.GitParams) (proto.GitChanges, error) {
 	if err != nil {
 		return proto.GitChanges{}, err
 	}
-	res := proto.GitChanges{Root: r.Root, BaseName: name, Files: make([]proto.GitFile, 0, len(files))}
+	res := proto.GitChanges{
+		Root: r.Root, BaseName: name, Branch: r.Branch(), Default: r.DefaultBranch(),
+		Files: make([]proto.GitFile, 0, len(files)),
+	}
 	for _, f := range files {
-		res.Files = append(res.Files, proto.GitFile{Path: f.Path, OldPath: f.OldPath, Status: f.Status, Added: f.Added, Removed: f.Removed, Binary: f.Binary})
+		res.Files = append(res.Files, proto.GitFile{
+			Path: f.Path, OldPath: f.OldPath, Status: f.Status,
+			Added: f.Added, Removed: f.Removed, Binary: f.Binary, Subrepo: f.Subrepo,
+		})
 	}
 	return res, nil
 }
@@ -354,7 +565,7 @@ func (d *Daemon) gitChanges(p proto.GitParams) (proto.GitChanges, error) {
 func (d *Daemon) gitText(p proto.GitParams) (proto.GitText, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, r, rev, _, err := d.gitOf(ctx, p.Pane, p.Base)
+	_, r, rev, _, err := d.gitOf(ctx, p.Pane, p.Base, p.Dir)
 	if err != nil {
 		return proto.GitText{}, err
 	}
@@ -375,14 +586,15 @@ func (d *Daemon) gitText(p proto.GitParams) (proto.GitText, error) {
 func (d *Daemon) gitRevert(p proto.GitWriteParams) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, r, rev, _, err := d.gitOf(ctx, p.Pane, p.Base)
+	_, r, rev, _, err := d.gitOf(ctx, p.Pane, p.Base, p.Dir)
 	if err != nil {
 		return "", err
 	}
 	d.mu.Lock()
 	for _, o := range d.panes {
 		o.mu.Lock()
-		busy := o.info.Status == proto.Working && proto.Within(o.info.WorkDir(), r.Root)
+		wd := o.info.WorkDir()
+		busy := o.info.Status == proto.Working && wd != "" && (proto.Within(wd, r.Root) || proto.Within(r.Root, wd))
 		o.mu.Unlock()
 		if busy {
 			d.mu.Unlock()
@@ -412,7 +624,7 @@ func (d *Daemon) gitRevert(p proto.GitWriteParams) (string, error) {
 func (d *Daemon) gitPatch(p proto.GitParams) (proto.ReadResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, r, rev, _, err := d.gitOf(ctx, p.Pane, p.Base)
+	_, r, rev, _, err := d.gitOf(ctx, p.Pane, p.Base, p.Dir)
 	if err != nil {
 		return proto.ReadResult{}, err
 	}

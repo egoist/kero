@@ -33,6 +33,18 @@ func TestHostPath(t *testing.T) {
 	}
 }
 
+func TestFSListResolvesRepositoryLinks(t *testing.T) {
+	root := gitRepo(t)
+	dir := t.TempDir()
+	if err := os.Symlink(root, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	list, err := fsList(proto.FSListParams{Dir: dir})
+	if err != nil || len(list.Entries) != 1 || !list.Entries[0].Repo || list.Entries[0].RepoRoot != root {
+		t.Fatalf("repository link = %+v, %v, want root %q", list, err, root)
+	}
+}
+
 func TestFSListAndStat(t *testing.T) {
 	dir := t.TempDir()
 	for _, d := range []string{"b-dir", "A-dir", ".hidden", "repo/.git"} {

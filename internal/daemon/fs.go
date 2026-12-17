@@ -28,7 +28,11 @@ const maxEntries = 5000
 // hostPath makes a path of the host absolute: ~ and ~/… are the home's, a
 // relative one is base's (the home's when base is "").
 func hostPath(p, base string) string {
-	p = strings.TrimSpace(p)
+	// An absolute path can come straight from Git or a directory listing.
+	// A trailing space there is part of the name.
+	if !filepath.IsAbs(p) {
+		p = strings.TrimSpace(p)
+	}
 	switch {
 	case p == "" || p == "~":
 		return proto.Home()
@@ -67,8 +71,13 @@ func fsList(p proto.FSListParams) (proto.FSList, error) {
 		}
 		if fe.Dir && repos < 500 {
 			repos++
-			if _, err := os.Stat(filepath.Join(dir, name, ".git")); err == nil {
+			full := filepath.Join(dir, name)
+			if _, err := os.Stat(filepath.Join(full, ".git")); err == nil {
 				fe.Repo = true
+				// The Changes picker and Git both use the physical root.
+				if real, err := filepath.EvalSymlinks(full); err == nil && real != full {
+					fe.RepoRoot = real
+				}
 			}
 		}
 		out.Entries = append(out.Entries, fe)
@@ -180,6 +189,7 @@ func (d *Daemon) pokeAt(path string) {
 	for _, dir := range dirs {
 		d.git.poke(dir)
 	}
+	d.git.pokeSub(root)
 }
 
 // changeable returns a path of the host the user may make, move or
