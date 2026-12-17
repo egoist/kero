@@ -88,10 +88,7 @@ func (r Repo) unbornNested(ctx context.Context) []string {
 		}
 		rel := strings.TrimSuffix(entry, "/")
 		full := filepath.Join(r.Root, filepath.FromSlash(rel))
-		if !hasGit(full) {
-			continue
-		}
-		if _, err := run(ctx, full, nil, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		if hasGit(full) && nestedUnborn(ctx, full) {
 			excludes = append(excludes, ":(exclude,literal)"+rel)
 		}
 	}

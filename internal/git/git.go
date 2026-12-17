@@ -237,15 +237,23 @@ func (r Repo) Status(ctx context.Context) (Status, error) {
 			st.Files++
 			i++ // the path it was renamed from
 		case f[0] == '?':
-			st.Files++
 			p := f[2:]
 			// With --untracked-files=all, a trailing slash denotes an
 			// untracked nested git repository rather than a plain folder.
-			if strings.HasSuffix(p, "/") && hasGit(filepath.Join(r.Root, filepath.FromSlash(strings.TrimSuffix(p, "/")))) {
-				st.AddedSubrepos++
+			if strings.HasSuffix(p, "/") {
+				dir := filepath.Join(r.Root, filepath.FromSlash(p))
+				// Snapshot cannot add a gitlink until the first commit.
+				// Count it then, so the parent also refreshes its list.
+				if hasGit(dir) {
+					if nestedUnborn(ctx, dir) {
+						continue
+					}
+					st.AddedSubrepos++
+				}
 			} else {
 				untracked = append(untracked, p)
 			}
+			st.Files++
 		}
 	}
 	if st.Head != "" {
@@ -328,6 +336,20 @@ const (
 func hasGit(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// nestedUnborn reports whether a nested worktree has no HEAD commit yet.
+// Avoid spawning git on every status for ordinary checked-out branches.
+// Let Git resolve less common layouts, including a .git file.
+func nestedUnborn(ctx context.Context, dir string) bool {
+	gitDir := filepath.Join(dir, ".git")
+	r := Repo{GitDir: gitDir, Common: gitDir}
+	if branch := r.Branch(); branch != "" && r.HasBranch(branch) {
+		return false
+	}
+	_, err := run(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "HEAD")
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
 // skipSubrepoDescent reports dependency and build output directories that are

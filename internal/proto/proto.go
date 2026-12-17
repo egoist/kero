@@ -55,6 +55,9 @@ type Welcome struct {
 	// server build's, tells none.
 	Build string `json:"build,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Older daemons silently ignore Dir on Git requests. Only send an
+	// explicit worktree to a daemon that checks it.
+	NestedGit bool `json:"nestedGit,omitempty"`
 	// Attach only: the size of the snapshot that follows.
 	Cols int `json:"cols,omitempty"`
 	Rows int `json:"rows,omitempty"`
@@ -922,8 +925,7 @@ type (
 
 	// GitParams ask about a pane's worktree, since a base: "turn" (its
 	// Turn), "head" or "branch" (where HEAD left the default branch).
-	// Dir opens that repository instead of the pane's working directory
-	// (for a nested repository chosen in the sidebar).
+	// Dir, when set, must name a worktree root. Requires Welcome.NestedGit.
 	// Path and OldPath name a file, slash-separated from the worktree's
 	// root, the file of a rename was OldPath in the base.
 	GitParams struct {
@@ -991,7 +993,7 @@ type (
 	GitWriteParams struct {
 		Pane    string `json:"pane"`
 		Base    string `json:"base"`
-		Dir     string `json:"dir,omitempty"`
+		Dir     string `json:"dir,omitempty"` // as in GitParams
 		Path    string `json:"path"`
 		OldPath string `json:"oldPath,omitempty"`
 		Hash    string `json:"hash"`

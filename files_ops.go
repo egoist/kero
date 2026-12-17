@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"path"
 	"runtime"
 	"strings"
@@ -281,9 +282,9 @@ func (a *App) entryMenu(m *ui.Menu, s *proto.Session, pane string, it fileItem) 
 		a.copyText = it.rel
 	}
 	m.Separator()
-	if it.Repo && a.set.GitStatus {
+	if it.Repo && a.set.GitStatus && h.gitClient(it.path) != nil {
 		if m.Item(locales.GitShowChanges()).Chosen() {
-			a.selectChangesRepo(s, it.path)
+			a.selectChangesRepo(s, cmp.Or(it.RepoRoot, it.path))
 		}
 		m.Separator()
 	}

@@ -143,7 +143,7 @@ func projectClient(t *testing.T, handle func(string, json.RawMessage) (any, erro
 			t.Error(err)
 			return
 		}
-		if err := enc.Encode(proto.Welcome{Version: proto.Version}); err != nil {
+		if err := enc.Encode(proto.Welcome{Version: proto.Version, NestedGit: true}); err != nil {
 			t.Error(err)
 			return
 		}

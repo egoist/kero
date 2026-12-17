@@ -559,6 +559,28 @@ func TestOpenThroughSymlink(t *testing.T) {
 	}
 }
 
+func TestParentCountsNestedRepoFromFirstCommit(t *testing.T) {
+	ctx := t.Context()
+	r := repo(t, map[string]string{"a.txt": "a\n"})
+	sub := filepath.Join(r.Root, "sub")
+	gitIn(t, r.Root, "init", "-q", sub)
+	write(t, filepath.Join(sub, "file"), "nested\n")
+	for want := 0; want <= 1; want++ {
+		if want == 1 {
+			gitIn(t, sub, "add", "file")
+			gitIn(t, sub, "commit", "-qm", "first")
+		}
+		st, err := r.Status(ctx)
+		if err != nil || st.Files != want || st.AddedSubrepos != want {
+			t.Fatalf("after %d commits: status = %+v, %v", want, st, err)
+		}
+		files, err := r.Changes(ctx, "HEAD", "")
+		if err != nil || len(files) != want || want == 1 && !files[0].Subrepo {
+			t.Fatalf("after %d commits: changes = %+v, %v", want, files, err)
+		}
+	}
+}
+
 func TestSubreposAndNestedChanges(t *testing.T) {
 	ctx := context.Background()
 	r := repo(t, map[string]string{"a.txt": "a\n"})
@@ -635,11 +657,11 @@ func TestSubreposAndNestedChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Added subrepos: staged_sub, sub, packages/web, unborn, plus the unignored
-	// .hidden/repo and node_modules/pkg (6 total). Staged added gitlink
+	// Added subrepos: staged_sub, sub, packages/web, plus the unignored
+	// .hidden/repo and node_modules/pkg (5 total). Staged added gitlink
 	// contributes 1 added line; untracked ones contribute 0.
-	if st.AddedSubrepos != 6 || st.AddedSubrepoLines != 1 {
-		t.Errorf("Status added subrepos = %d (+%d), want 6 (+1); full status %+v", st.AddedSubrepos, st.AddedSubrepoLines, st)
+	if st.AddedSubrepos != 5 || st.AddedSubrepoLines != 1 {
+		t.Errorf("Status added subrepos = %d (+%d), want 5 (+1); full status %+v", st.AddedSubrepos, st.AddedSubrepoLines, st)
 	}
 
 	files, err := r.Changes(ctx, "HEAD", "")

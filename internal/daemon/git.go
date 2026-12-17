@@ -367,6 +367,16 @@ func sameDir(a, b string) bool {
 	return proto.Within(a, b) && proto.Within(b, a)
 }
 
+// openWorktree opens the worktree holding dir. For a selected root or a
+// turn, Git must not walk up to the parent if the checkout went away.
+func openWorktree(ctx context.Context, dir string, exact bool) (git.Repo, error) {
+	r, err := git.Open(ctx, dir)
+	if err == nil && exact && !sameDir(dir, r.Root) {
+		return git.Repo{}, fmt.Errorf("%q is no longer a worktree root", dir)
+	}
+	return r, err
+}
+
 // gitOf returns a pane's worktree (or wantDir's, when set) and the revision of
 // a base in it, with what it is to show (git.Repo.Base).
 func (d *Daemon) gitOf(ctx context.Context, ref, base, wantDir string) (*pane, git.Repo, string, string, error) {
@@ -382,7 +392,7 @@ func (d *Daemon) gitOf(ctx context.Context, ref, base, wantDir string) (*pane, g
 		dir, turn = pn.info.WorkDir(), pn.info.Turn
 		pn.mu.Unlock()
 	}
-	if strings.TrimSpace(wantDir) != "" {
+	if wantDir != "" {
 		dir = hostPath(wantDir, dir)
 	}
 	if dir == "" {
@@ -393,13 +403,13 @@ func (d *Daemon) gitOf(ctx context.Context, ref, base, wantDir string) (*pane, g
 		if turn == nil {
 			return nil, git.Repo{}, "", "", errors.New("the pane's agent hasn't started a turn")
 		}
-		if strings.TrimSpace(wantDir) != "" && !sameDir(dir, turn.Root) {
+		if wantDir != "" && !sameDir(dir, turn.Root) {
 			return nil, git.Repo{}, "", "", errors.New("the pane's turn is of another worktree")
 		}
 		// The turn's worktree, where the agent worked then.
 		dir, tree = turn.Root, turn.Tree
 	}
-	r, err := git.Open(ctx, dir)
+	r, err := openWorktree(ctx, dir, wantDir != "" || base == git.BaseTurn)
 	if err != nil {
 		return nil, git.Repo{}, "", "", err
 	}
@@ -431,10 +441,6 @@ func (d *Daemon) gitRepos(p proto.GitReposParams) (proto.GitRepos, error) {
 	if err != nil {
 		return proto.GitRepos{}, err
 	}
-	parentRoot := ""
-	if pr, err := git.Open(ctx, clean); err == nil {
-		parentRoot = pr.Root
-	}
 	const maxRepos = 64
 	repos := make([]proto.GitRepo, 0, min(len(rels), maxRepos))
 	for _, rel := range rels {
@@ -442,13 +448,8 @@ func (d *Daemon) gitRepos(p proto.GitReposParams) (proto.GitRepos, error) {
 			break
 		}
 		full := filepath.Join(clean, filepath.FromSlash(rel))
-		r, err := git.Open(ctx, full)
-		if err != nil || r.Root == "" || parentRoot != "" && sameDir(r.Root, parentRoot) {
-			continue
-		}
-		// Ensure full really is the worktree root (e.g. a bogus empty .git dir
-		// would resolve to an enclosing repository).
-		if !sameDir(r.Root, full) {
+		r, err := openWorktree(ctx, full, true)
+		if err != nil {
 			continue
 		}
 		repos = append(repos, proto.GitRepo{
@@ -472,49 +473,43 @@ func (d *Daemon) gitStatus(p proto.GitParams) (proto.GitInfo, error) {
 			pn.mu.Unlock()
 		}
 	}
-	if strings.TrimSpace(p.Dir) != "" {
+	if p.Dir != "" {
 		dir = hostPath(p.Dir, dir)
 	}
 	if dir == "" {
 		return proto.GitInfo{}, errors.New("no directory")
 	}
+	// Even a matching stamp can outlive a linked worktree's .git file.
+	// Resolve the root before trusting any cached status.
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	r, err := openWorktree(ctx, dir, p.Dir != "")
+	if err != nil {
+		return proto.GitInfo{}, err
+	}
 	var cached subRepoStatus
-	var ok bool
 	if d.git != nil {
 		d.git.subMu.Lock()
-		cached, ok = d.git.subs[dir]
+		cached = d.git.subs[dir]
 		d.git.subMu.Unlock()
 	}
+	if cached.repo != r {
+		cached = subRepoStatus{repo: r}
+	}
 	now := time.Now()
-	r := cached.repo
 	branch := ""
 	if cached.info != nil {
 		branch = cached.info.Branch
 	}
-	if ok && r.Root != "" && cached.info != nil && !cached.at.IsZero() {
-		stamp := r.Stamp(branch)
-		if stamp == cached.stamp && (now.Sub(cached.at) < gitWorkingStep || cached.slow >= 2) {
-			return *cached.info, nil
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-	defer cancel()
-	if r.Root == "" || !ok || cached.at.IsZero() || now.Sub(cached.at) > 5*time.Minute {
-		opened, err := git.Open(ctx, dir)
-		if err != nil {
-			return proto.GitInfo{}, err
-		}
-		if r.Root != opened.Root {
-			branch = ""
-			cached.info = nil
-		}
-		r = opened
-	}
 	stamp := r.Stamp(branch)
+	if cached.info != nil && !cached.at.IsZero() && stamp == cached.stamp &&
+		(now.Sub(cached.at) < gitWorkingStep || cached.slow >= 2) {
+		return *cached.info, nil
+	}
 	st, err := r.Status(ctx)
 	if err != nil {
 		if d.git != nil {
-			cached.repo, cached.at = r, now
+			cached.at = now
 			if errors.Is(err, context.DeadlineExceeded) {
 				cached.slow++
 			}
@@ -523,7 +518,7 @@ func (d *Daemon) gitStatus(p proto.GitParams) (proto.GitInfo, error) {
 		return proto.GitInfo{}, err
 	}
 	info := gitInfoOf(r, st)
-	if info.Branch != "" {
+	if info.Branch != branch {
 		stamp = r.Stamp(info.Branch)
 	}
 	if d.git != nil {
