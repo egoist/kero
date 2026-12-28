@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
+	"kero/internal/proto"
 	"kero/locales"
 )
 
@@ -148,5 +149,109 @@ func TestFuzzySkipsQuerySpaces(t *testing.T) {
 	// What is no letter of the query in the item is still no match.
 	if got := fuzzy("a b", "ac"); got != -1 {
 		t.Errorf("fuzzy(%q, %q) = %d, want no match", "a b", "ac", got)
+	}
+}
+
+// The palette finds the files of the Files tab's folder once the user
+// types, by name before path, and opens one in the viewer, with the
+// keyboard.
+func TestPaletteFiles(t *testing.T) {
+	a := testApp(t)
+	tt := ui.NewTester(a.view, 1280, 720)
+	long := "backend/src/main/java/com/example/enterprise/application/build/module/internal"
+	open := func(query string) {
+		t.Helper()
+		a.openPalette()
+		a.pal.files = paletteFiles{host: a.local(), session: "s1", pane: "a", root: "/tmp",
+			list: []string{"auth/session.txt", "cmd/main.go", "internal/auth.go", "main.go", "vendor/github.com/a.go", long + "/UI.java"}}
+		tt.Frame()
+		if tt.HasText("auth.go") {
+			t.Fatal("files show before the user types")
+		}
+		tt.Type(query)
+		tt.Frame()
+	}
+	open("auth")
+	if got := a.fileItems(); len(got) != 2 || got[0].title != "auth.go" || got[0].detail != "internal" {
+		t.Fatalf("auth finds %+v", got)
+	}
+	if !tt.HasText("auth.go") {
+		t.Fatalf("auth.go doesn't show; texts %q", tt.Texts())
+	}
+	shot(t, tt, "palette-files")
+
+	open("ui")
+	if got := a.fileItems(); len(got) == 0 || got[0].title != "UI.java" {
+		t.Errorf("ui doesn't find UI.java in a long path: %+v", got)
+	}
+	open("github.com")
+	file, _ := tt.Find("a.go")
+	if browser, ok := tt.Find(locales.PaletteOpenInBrowser()); !ok || browser.Y > file.Y {
+		t.Errorf("a folder named as the address comes before the browser: %v, %v", file, browser)
+	}
+
+	open("main.go")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	v := a.viewOf(a.session("s1"))
+	if v == nil || v.file == nil || v.file.path != "/tmp/main.go" || v.file.rel != "main.go" {
+		t.Fatalf("main.go opened %+v", v)
+	}
+	if a.pal.open || !a.side.focused {
+		t.Errorf("the palette stayed open %v, the viewer has the keyboard %v", a.pal.open, a.side.focused)
+	}
+}
+
+// A file of a Windows host opens by its path there.
+func TestPaletteFilesWindows(t *testing.T) {
+	a := testApp(t)
+	w := &host{name: "win", info: proto.HostInfo{OS: "windows"}}
+	a.pal.query = "auth"
+	a.pal.files = paletteFiles{host: w, session: "s1", pane: "a", root: `C:\src`, list: []string{"internal/auth.go"}}
+	a.fileItems()[0].run()
+	if f := a.viewOf(a.session("s1")).file; f.path != `C:\src\internal\auth.go` || f.rel != "internal/auth.go" {
+		t.Errorf("opened %q, %q", f.path, f.rel)
+	}
+}
+
+// Return waits for the files, unless pressed again or on a row the user
+// went to.
+func TestPaletteReturnWaitsForFiles(t *testing.T) {
+	for _, c := range []struct {
+		name, query string
+		keys        []ui.Key
+		waits       bool
+	}{
+		{"once", "main.go", []ui.Key{ui.KeyEnter}, true},
+		{"twice", "demo", []ui.Key{ui.KeyEnter, ui.KeyEnter}, false},
+		{"on another row", "demo", []ui.Key{ui.KeyDown, ui.KeyEnter}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := testApp(t)
+			tt := ui.NewTester(a.view, 1280, 720)
+			a.openPalette()
+			a.pal.loading = true
+			tt.Frame()
+			tt.Type(c.query)
+			tt.Frame()
+			for _, k := range c.keys {
+				tt.Key(0, k)
+				tt.Frame()
+			}
+			if a.pal.open != c.waits {
+				t.Fatalf("the palette is open: %v", a.pal.open)
+			}
+			if !c.waits {
+				return
+			}
+			a.pal.loading = false
+			a.pal.files = paletteFiles{host: a.local(), session: "s1", pane: "a", root: "/tmp", list: []string{"main.go"}}
+			tt.Frame()
+			tt.Frame()
+			if v := a.viewOf(a.session("s1")); a.pal.open || v == nil || v.file == nil || v.file.rel != "main.go" {
+				t.Errorf("Return didn't open the file as it came: %+v", v)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"math"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -17,8 +18,8 @@ import (
 	"kero/locales"
 )
 
-// paletteState is the command palette's: a field that finds sessions and
-// commands as one types.
+// paletteState is the command palette's: a field that finds sessions,
+// files and commands as one types.
 type paletteState struct {
 	open   bool
 	query  string
@@ -31,7 +32,25 @@ type paletteState struct {
 	convs []hostConversation
 	only  bool
 	gen   int
+	files paletteFiles
+	// loading tells that files are yet to come; entered, that Return waits
+	// for them.
+	loading, entered bool
 }
+
+// paletteFiles are the files in the folder the Files tab shows, as the
+// palette opened, and those of them the query found last.
+type paletteFiles struct {
+	host          *host
+	session, pane string
+	root          string
+	list          []string // in root, with slashes
+	query         string
+	found         []paletteItem
+}
+
+// maxPaletteFiles is how many files the palette shows, the best matches.
+const maxPaletteFiles = 50
 
 // hostConversation is a conversation a host's kerod remembers.
 type hostConversation struct {
@@ -43,10 +62,11 @@ type hostConversation struct {
 // the user types.
 const recentConversations = 5
 
-// paletteItem is a session or a command the palette offers.
+// paletteItem is a session, a file or a command the palette offers.
 type paletteItem struct {
 	session *proto.Session
 	conv    *hostConversation
+	file    bool
 	title   string
 	detail  string
 	keys    string
@@ -92,6 +112,75 @@ func (a *App) loadConversations() {
 			})
 		}()
 	}
+}
+
+// loadFiles asks the kerod of the session shown for the files the palette
+// finds. An older one can't tell.
+func (a *App) loadFiles() {
+	s := a.session(a.selected)
+	if s == nil {
+		return
+	}
+	p, root := a.filesRoot(s)
+	if root == "" {
+		return
+	}
+	h, gen := a.hostOf(p.ID), a.pal.gen
+	cl := h.cl
+	if cl == nil {
+		return
+	}
+	a.pal.loading = true
+	go func() {
+		var res proto.FSFiles
+		cl.Call("fs.files", proto.FSFilesParams{Dir: root}, &res)
+		a.update(func() {
+			if a.pal.gen == gen && a.pal.open {
+				a.pal.loading = false
+				a.pal.files = paletteFiles{host: h, session: s.ID, pane: p.ID, root: root, list: res.Files}
+			}
+		})
+	}()
+}
+
+// fileItems are the files the query finds, scored: by their names before
+// their paths, and either after a session or command found as well.
+func (a *App) fileItems() []paletteItem {
+	f := &a.pal.files
+	q := strings.ToLower(strings.TrimSpace(a.pal.query))
+	if q == "" || a.pal.only {
+		return nil
+	}
+	if q == f.query {
+		return f.found
+	}
+	f.query, f.found = q, nil
+	address := proto.IsAddress(q)
+	for _, rel := range f.list {
+		dir, name := path.Split(rel)
+		sc := max(fuzzy(q, rel)-50, fuzzy(q, name))
+		if sc < 0 {
+			continue
+		}
+		// A file's name reads as an address too, as main.go: the file that
+		// is there comes before the browser.
+		if address && strings.Contains(strings.ToLower(name), q) {
+			sc += math.MaxInt32
+		}
+		f.found = append(f.found, paletteItem{file: true, title: name, detail: strings.TrimSuffix(dir, "/"), score: sc,
+			run: func() {
+				full := f.host.joinPath(f.root, rel)
+				if f.host.windows() {
+					full = strings.ReplaceAll(full, "/", `\`)
+				}
+				a.openFile(f.session, f.pane, full, rel)
+			}})
+	}
+	slices.SortStableFunc(f.found, func(x, y paletteItem) int {
+		return cmp.Or(y.score-x.score, len(x.detail)-len(y.detail))
+	})
+	f.found = f.found[:min(len(f.found), maxPaletteFiles)]
+	return f.found
 }
 
 // conversationItems are the palette's conversations: those no pane runs,
@@ -231,6 +320,7 @@ func (a *App) paletteItems() []paletteItem {
 const (
 	paletteSession = iota
 	paletteConversation
+	paletteFile
 	paletteCommand
 )
 
@@ -240,6 +330,8 @@ func (it *paletteItem) kind() int {
 		return paletteSession
 	case it.conv != nil:
 		return paletteConversation
+	case it.file:
+		return paletteFile
 	}
 	return paletteCommand
 }
@@ -323,6 +415,7 @@ func (a *App) paletteView(c *ui.Context, pal *palette) {
 		it.score = sc
 		items = append(items, it)
 	}
+	items = append(items, a.fileItems()...)
 	if a.pal.query != "" {
 		slices.SortStableFunc(items, func(x, y paletteItem) int { return y.score - x.score })
 	}
@@ -341,10 +434,14 @@ func (a *App) paletteView(c *ui.Context, pal *palette) {
 		floating(panel.Width(600).MaxHeight(460).Radius(14).Background(pal.popover), pal).Clip().
 			Label(label)
 		ui.Row(c).Height(50).Shrink(0).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, searchIcon).Size(16, 16).TextColor(pal.textMuted)
+			if a.pal.entered {
+				ui.Spinner(c).Size(16, 16)
+			} else {
+				ui.Icon(c, searchIcon).Size(16, 16).TextColor(pal.textMuted)
+			}
 			in := ui.TextInputBase(c.Key("q"), &a.pal.query).Grow(1).FontSize(15).Placeholder(placeholder).AutoFocus()
 			if in.Changed() {
-				a.pal.index, a.pal.reveal = 0, true
+				a.pal.index, a.pal.reveal, a.pal.entered = 0, true, false
 			}
 			if c.Shortcut(0, ui.KeyDown) || c.Shortcut(ui.Ctrl, ui.KeyN) {
 				a.pal.index, a.pal.reveal = min(a.pal.index+1, len(items)-1), true
@@ -352,8 +449,15 @@ func (a *App) paletteView(c *ui.Context, pal *palette) {
 			if c.Shortcut(0, ui.KeyUp) || c.Shortcut(ui.Ctrl, ui.KeyP) {
 				a.pal.index, a.pal.reveal = max(a.pal.index-1, 0), true
 			}
-			if (in.Submitted() || c.Shortcut(0, ui.KeyEnter)) && len(items) > 0 {
+			enter := in.Submitted() || c.Shortcut(0, ui.KeyEnter)
+			if enter && a.pal.loading && !a.pal.entered && a.pal.index == 0 && a.pal.query != "" {
+				a.pal.entered, enter = true, false // pressed again, it doesn't wait
+			}
+			if (enter || a.pal.entered && !a.pal.loading) && len(items) > 0 {
 				chosen = items[a.pal.index].run
+			}
+			if !a.pal.loading {
+				a.pal.entered = false
 			}
 		})
 		list := ui.Scroll(c.Key("results")).Grow(1).MinHeight(0).Padding(6).TrackScroll(&a.pal.scroll)
@@ -394,6 +498,8 @@ func (a *App) paletteView(c *ui.Context, pal *palette) {
 						statusIcon(c, pal, it.session.Status, it.session.Unread, 14)
 					case paletteConversation:
 						ui.Icon(c, programIcon(&proto.Pane{Agent: it.conv.Agent})).Size(14, 14).TextColor(pal.textFaint)
+					case paletteFile:
+						fileIconImage(c, pal, it.title, false, false).Size(14, 14)
 					default:
 						ui.Icon(c, returnIcon).Size(14, 14).TextColor(pal.textFaint)
 					}

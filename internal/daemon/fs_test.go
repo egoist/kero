@@ -179,6 +179,47 @@ func TestFSListIgnored(t *testing.T) {
 	}
 }
 
+// fs.files lists a worktree's files as git has them, and another folder's
+// by a walk, which goes no deeper than the home itself.
+func TestFSFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"main.go", "gone.go", "src/a b.go", "src/.env", "debug.log", "node_modules/x/x.js", ".cache/c"} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, nil, 0o644)
+	}
+	check := func(want string) {
+		t.Helper()
+		l, err := fsFiles(proto.FSFilesParams{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(l.Files, ","); got != want {
+			t.Errorf("files %q, want %q", got, want)
+		}
+	}
+	check("debug.log,gone.go,main.go,src/.env,src/a b.go")
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	check("debug.log,gone.go,main.go")
+
+	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules/\n*.log\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "main.go", "gone.go"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	os.Remove(filepath.Join(dir, "gone.go"))
+	check(".cache/c,.gitignore,main.go,src/.env,src/a b.go")
+
+	if _, err := fsFiles(proto.FSFilesParams{Dir: filepath.Join(dir, "none")}); err == nil {
+		t.Error("a folder that is not there has files")
+	}
+}
+
 // fs.write writes a file as it was read, keeping its mode, but not one
 // changed meanwhile, unless forced.
 func TestFSWrite(t *testing.T) {

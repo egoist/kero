@@ -236,31 +236,7 @@ func (a *App) filesSide(c *ui.Context, pal *palette, s *proto.Session) {
 			row.Drag(fileDrag{host: h.name, path: it.path})
 			a.dropTarget(row, pal, pid, it.path)
 		default:
-			row := a.treeEntry(c, pal, it, it.path == shown, func() {
-				s := a.session(sid)
-				if s == nil {
-					return
-				}
-				v := a.side.views[sid]
-				if v != nil && v.file != nil && v.file.path == it.path {
-					a.openView(s, sideFiles, nil) // the one it shows
-					a.focusViewer()
-					return
-				}
-				// In the place of the one it shows, saved first.
-				var ts []editTarget
-				if v != nil && v.file != nil {
-					if t := a.fileTarget(v.file); t.dirty() {
-						ts = append(ts, t)
-					}
-				}
-				a.askToSave(ts, func() {
-					if s := a.session(sid); s != nil {
-						a.openView(s, sideFiles, &fileView{pane: pid, path: it.path, rel: it.rel})
-						a.focusViewer()
-					}
-				})
-			})
+			row := a.treeEntry(c, pal, it, it.path == shown, func() { a.openFile(sid, pid, it.path, it.rel) })
 			row.ContextMenu(func(m *ui.Menu) { a.entryMenu(m, s, pid, it) })
 			row.Drag(fileDrag{host: h.name, path: it.path})
 			a.dropTarget(row, pal, pid, it.parent)
@@ -268,6 +244,34 @@ func (a *App) filesSide(c *ui.Context, pal *palette, s *proto.Session) {
 	}).Grow(1).MinHeight(0).Padding(0, 10, 16, 10)
 	// Dropped below the rows, files go into the root.
 	a.dropTarget(tree, pal, pid, root)
+}
+
+// openFile opens a file, rel in the Files' root, in a session's viewer; pid
+// is a pane of the host it is on.
+func (a *App) openFile(sid, pid, full, rel string) {
+	s := a.session(sid)
+	if s == nil {
+		return
+	}
+	v := a.side.views[sid]
+	if v != nil && v.file != nil && v.file.path == full {
+		a.openView(s, sideFiles, nil)
+		a.focusViewer()
+		return
+	}
+	// In the place of the one it shows, saved first.
+	var ts []editTarget
+	if v != nil && v.file != nil {
+		if t := a.fileTarget(v.file); t.dirty() {
+			ts = append(ts, t)
+		}
+	}
+	a.askToSave(ts, func() {
+		if s := a.session(sid); s != nil {
+			a.openView(s, sideFiles, &fileView{pane: pid, path: full, rel: rel})
+			a.focusViewer()
+		}
+	})
 }
 
 // dropTarget makes an element of the Files tab take files dropped from

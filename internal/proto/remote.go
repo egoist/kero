@@ -128,6 +128,14 @@ type (
 		// asks.
 		Ignored bool `json:"ignored,omitempty"`
 	}
+	// FSFilesParams list the files in a directory of the host, those of its
+	// folders too, but for what git ignores.
+	FSFilesParams struct {
+		Dir string `json:"dir"`
+	}
+	FSFiles struct {
+		Files []string `json:"files"` // in Dir, with slashes
+	}
 	// FSStatParams ask about a path printed in a pane: relative to Base,
 	// the pane's directory, unless absolute; ~ and ~/… are the home's.
 	FSStatParams struct {

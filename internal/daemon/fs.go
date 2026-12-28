@@ -100,6 +100,63 @@ func fsList(p proto.FSListParams) (proto.FSList, error) {
 	return out, nil
 }
 
+// maxFiles bounds the files fs.files lists.
+const maxFiles = 50000
+
+// fsFiles lists the files in a directory and its folders, to find one by
+// name: a worktree's as git has them, else those a walk finds.
+func fsFiles(p proto.FSFilesParams) (proto.FSFiles, error) {
+	dir := hostPath(p.Dir, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	names, err := git.Files(ctx, dir)
+	if err != nil {
+		if names, err = walkFiles(ctx, dir); err != nil {
+			return proto.FSFiles{}, err
+		}
+	}
+	out := proto.FSFiles{Files: []string{}}
+	for _, name := range names {
+		if len(out.Files) >= maxFiles || ctx.Err() != nil {
+			break
+		}
+		// git lists files deleted since, submodules and links to folders too.
+		if st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err == nil && !st.IsDir() {
+			out.Files = append(out.Files, name)
+		}
+	}
+	return out, nil
+}
+
+// walkFiles returns the files in dir and its folders, the nearest first,
+// but for those in hidden folders and node_modules. It stays out of the
+// folders of the home and of what holds it: macOS asks the user about some.
+func walkFiles(ctx context.Context, dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	deep := !proto.Within(filepath.Clean(proto.Home()), dir)
+	var files []string
+	folders := []string{""}
+	for len(folders) > 0 && len(files) < maxFiles && ctx.Err() == nil {
+		rel := folders[0]
+		folders = folders[1:]
+		if rel != "" {
+			entries, _ = os.ReadDir(filepath.Join(dir, filepath.FromSlash(rel)))
+		}
+		for _, e := range entries {
+			name := path.Join(rel, e.Name())
+			if !e.IsDir() {
+				files = append(files, name)
+			} else if deep && !strings.HasPrefix(e.Name(), ".") && e.Name() != "node_modules" {
+				folders = append(folders, name)
+			}
+		}
+	}
+	return files, nil
+}
+
 func fsStat(p proto.FSStatParams) (proto.FSStat, error) {
 	path := hostPath(p.Path, p.Base)
 	st, err := os.Stat(path)

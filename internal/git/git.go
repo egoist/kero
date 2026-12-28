@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,6 +166,19 @@ func Ignored(ctx context.Context, dir string, names []string) map[string]bool {
 		}
 	}
 	return ignored
+}
+
+// Files returns the files in dir, a directory of a worktree, and in its
+// folders, with slashes: the tracked ones, and those git doesn't ignore.
+func Files(ctx context.Context, dir string) ([]string, error) {
+	out, err := run(ctx, dir, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	files := strings.Split(strings.TrimRight(string(out), "\x00"), "\x00")
+	slices.Sort(files)
+	// A file in conflict is there once for each of its stages.
+	return slices.Compact(files), nil
 }
 
 // Status is a worktree's branch and how its working tree differs from its
