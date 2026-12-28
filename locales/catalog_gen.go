@@ -1684,11 +1684,11 @@ func (msgs Messages) PaletteLabel() string {
 	return Catalog.Format(msgs.locale, "paletteLabel", nil)
 }
 
-// PalettePlaceholder says "Go to session or run a command…"
+// PalettePlaceholder says "Go to session, open a file, or run a command…"
 // in the language the app shows.
 func PalettePlaceholder() string { return In(i18n.Locale()).PalettePlaceholder() }
 
-// PalettePlaceholder says "Go to session or run a command…"
+// PalettePlaceholder says "Go to session, open a file, or run a command…"
 // in the language of msgs.
 func (msgs Messages) PalettePlaceholder() string {
 	return Catalog.Format(msgs.locale, "palettePlaceholder", nil)

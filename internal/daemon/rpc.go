@@ -590,6 +590,13 @@ func (d *Daemon) call(c *controlConn, method string, raw json.RawMessage) (any, 
 		}
 		return fsList(p)
 
+	case "fs.files":
+		var p proto.FSFilesParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		return fsFiles(p)
+
 	case "fs.stat":
 		var p proto.FSStatParams
 		if err := decode(&p); err != nil {

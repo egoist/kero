@@ -238,7 +238,7 @@
   "paletteRestartServiceDetail": "Sessions start again where they were",
   "paletteOpenInBrowser": "Open in Browser Pane",
   "paletteLabel": "Go to Session",
-  "palettePlaceholder": "Go to session or run a command…",
+  "palettePlaceholder": "Go to session, open a file, or run a command…",
   "paletteNoMatches": "No matches",
   "paletteCommands": "Commands",
   "paletteConversations": "Recent Conversations",

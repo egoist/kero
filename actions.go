@@ -50,6 +50,7 @@ func (a *App) run(id string, args map[string]string) {
 		a.openProject()
 	case "palette.open":
 		a.openPalette()
+		a.loadFiles()
 	case "conversation.resume":
 		a.openConversations()
 	case "session.attention":

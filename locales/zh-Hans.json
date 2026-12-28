@@ -162,7 +162,7 @@
   "paletteRestartServiceDetail": "会话会在原处重新开始",
   "paletteOpenInBrowser": "在浏览器面板中打开",
   "paletteLabel": "前往会话",
-  "palettePlaceholder": "前往会话或运行命令…",
+  "palettePlaceholder": "前往会话、打开文件或运行命令…",
   "paletteNoMatches": "没有匹配项",
   "paletteCommands": "命令",
   "paletteConversations": "最近的对话",

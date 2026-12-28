@@ -162,7 +162,7 @@
   "paletteRestartServiceDetail": "セッションは元の場所から再開します",
   "paletteOpenInBrowser": "ブラウザペインで開く",
   "paletteLabel": "セッションへ移動",
-  "palettePlaceholder": "セッションへ移動、またはコマンドを実行…",
+  "palettePlaceholder": "セッションへ移動、ファイルを開く、またはコマンドを実行…",
   "paletteNoMatches": "一致なし",
   "paletteCommands": "コマンド",
   "paletteConversations": "最近の会話",
